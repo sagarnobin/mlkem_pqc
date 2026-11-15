@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import devices, events, health, readings, sessions
+from app.api import devices, events, gateway, health, readings, sessions
 from app.core.config import get_settings
 from app.db.session import dispose_engine
 
@@ -28,6 +28,7 @@ def create_app() -> FastAPI:
     app.include_router(readings.router)
     app.include_router(sessions.router)
     app.include_router(events.router)
+    app.include_router(gateway.router)
     return app
 
 
