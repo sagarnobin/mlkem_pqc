@@ -26,8 +26,9 @@ class GatewayLink:
     def attach(self, socket: _JsonSocket) -> None:
         self._socket = socket
 
-    def detach(self) -> None:
-        self._socket = None
+    def detach(self, socket: _JsonSocket | None = None) -> None:
+        if socket is None or self._socket is socket:
+            self._socket = None
 
     async def send(self, message: dict[str, Any]) -> None:
         if self._socket is None:

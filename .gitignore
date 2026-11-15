@@ -1,5 +1,13 @@
 backend/.env
 backend/.venv
+.venv/
+
+# Local certificates and keys made by the edge and gateway on first run. Never commit these.
+pki/
+
+# Local run output
+logs/
+*.jsonl
 
 # Python-generated files
 __pycache__/

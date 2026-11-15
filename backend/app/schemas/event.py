@@ -38,5 +38,6 @@ class FallbackEventOut(BaseModel):
     device_id: str | None
     session_id: uuid.UUID
     fallback_type: FallbackType
+    reason: str | None
     occurred_at: datetime
     alert_acknowledged: bool
