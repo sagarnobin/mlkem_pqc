@@ -5,6 +5,13 @@ from app.db.session import db_configured
 from app.main import app
 
 
+def test_root_welcome():
+    with TestClient(app) as client:
+        r = client.get("/")
+    assert r.status_code == 200
+    assert r.json()["message"] == "Welcome to the PQC Security Monitor API"
+
+
 def test_health_ok():
     with TestClient(app) as client:
         r = client.get("/health")

@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict
@@ -15,5 +16,11 @@ class DeviceOut(BaseModel):
     firmware_version: str
     status: DeviceStatus
     current_mode: CryptoMode
+    target_mode: CryptoMode
+    ml_kem_capable: bool
+    buffer_held: int
+    next_renewal_at: datetime | None
+    session_id: uuid.UUID | None
+    last_reading_at: datetime | None
     created_at: datetime
     updated_at: datetime

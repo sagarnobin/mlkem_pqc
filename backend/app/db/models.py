@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime
 from enum import Enum
 
-from sqlalchemy import Boolean, DateTime, Enum as SAEnum, ForeignKey, Numeric, Text, text
+from sqlalchemy import Boolean, DateTime, Enum as SAEnum, ForeignKey, Integer, Numeric, Text, text
 from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -31,6 +31,14 @@ class Device(Base):
     current_mode: Mapped[CryptoMode] = mapped_column(
         pg_enum(CryptoMode, "crypto_mode"), server_default=text("'classical'")
     )
+    target_mode: Mapped[CryptoMode] = mapped_column(
+        pg_enum(CryptoMode, "crypto_mode"), server_default=text("'classical'")
+    )
+    ml_kem_capable: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    buffer_held: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    next_renewal_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    session_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    last_reading_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
 
@@ -96,6 +104,7 @@ class FallbackEvent(Base):
     device_id: Mapped[str | None] = mapped_column(Text, ForeignKey("devices.device_id"))
     session_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("sessions.session_id"))
     fallback_type: Mapped[FallbackType] = mapped_column(pg_enum(FallbackType, "fallback_type"))
+    reason: Mapped[str | None] = mapped_column(Text)
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
     alert_acknowledged: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
 
