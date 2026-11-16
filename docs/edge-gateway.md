@@ -146,9 +146,13 @@ changes it.
 python -m pytest shared/tests edge/tests gateway/tests
 ```
 
-36 tests, about 25 seconds. `gateway/tests/test_end_to_end.py` runs a real fleet against a
+39 tests, about 40 seconds. `gateway/tests/test_end_to_end.py` runs a real fleet against a
 real gateway over real sockets and checks migration, the outage catch-up, a simulated
 ML-KEM failure, a rollback, key renewal and a policy refusal end to end.
+
+`gateway/tests/test_batching_and_cloud_commands.py` covers the cloud's side of the gateway:
+15 meters fill one batch of 15 readings every second, and a `request_migration` command
+sent down the gateway's own ML-KEM session moves a meter from classical to `pq_only`.
 
 ## Not done here
 
