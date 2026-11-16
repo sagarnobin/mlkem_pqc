@@ -18,7 +18,7 @@ export interface MeterData {
   lastSeen: string;                  // e.g. "14:21:07"
   sparkline: number[];               // 15 data points
   toGateway: EncryptionMode;
-  toCloud: EncryptionMode;
+  toCloud: EncryptionMode | null;    // null when the gateway uplink is down
   protectedEndToEnd: boolean;
   exposureNote?: string;             // shown when not protected
   firmware: string;                  // e.g. "1.4.2"

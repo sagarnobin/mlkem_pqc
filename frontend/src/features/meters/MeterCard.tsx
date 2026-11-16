@@ -28,7 +28,7 @@ const ACTION_CLASS: Record<string, string> = {
 
 export function MeterCard({ meter }: MeterCardProps) {
   const sparkColor = SPARK_COLOR[meter.status];
-  const isOffline = meter.status === 'Offline';
+  const hasReading = meter.status !== 'Offline' && meter.watts !== null;
 
   return (
     <article className={`meter-card meter-card--${meter.status.toLowerCase().replace(' ', '-')}`}>
@@ -42,8 +42,8 @@ export function MeterCard({ meter }: MeterCardProps) {
       {/* ── Watt reading ── */}
       <div className="meter-card__reading">
         <span className="meter-card__watts">
-          {isOffline ? '—' : `${meter.watts?.toFixed(1)}`}
-          {!isOffline && <span className="meter-card__unit"> W</span>}
+          {hasReading ? meter.watts!.toFixed(1) : '—'}
+          {hasReading && <span className="meter-card__unit"> W</span>}
         </span>
         <span className="meter-card__time">{meter.lastSeen}</span>
       </div>

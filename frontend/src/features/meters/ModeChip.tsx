@@ -1,7 +1,7 @@
 import type { EncryptionMode } from '../../types';
 
 interface ModeChipProps {
-  mode: EncryptionMode;
+  mode: EncryptionMode | null;
 }
 
 const MODE_COLORS: Record<EncryptionMode, string> = {
@@ -12,12 +12,12 @@ const MODE_COLORS: Record<EncryptionMode, string> = {
 
 export function ModeChip({ mode }: ModeChipProps) {
   return (
-    <span className="mode-chip">
+    <span className={mode ? 'mode-chip' : 'mode-chip mode-chip--none'}>
       <span
         className="mode-chip__dot"
-        style={{ background: MODE_COLORS[mode] }}
+        style={{ background: mode ? MODE_COLORS[mode] : 'transparent' }}
       />
-      {mode}
+      {mode ?? 'No link'}
     </span>
   );
 }
