@@ -1,7 +1,8 @@
 # ML-KEM PQC
 
 > **Status:** the frontend, backend APIs, and edge and gateway processes are in place.
-> The gateway streams batches to FastAPI over an authenticated ML-KEM WebSocket.
+> The gateway streams batches to FastAPI over an authenticated ML-KEM WebSocket, and the
+> dashboard shows that data live through the REST API.
 
 ## Project structure
 
@@ -51,7 +52,7 @@ poetry run uvicorn app.main:app --reload
 ```
 
 For detailed Python, database, server, and test setup, see [backend/README.md](backend/README.md).
-Apply `backend/migrations/20261115_gateway_ingest_fields.sql` before connecting the gateway.
+Create the database schema with `poetry run python scripts/setup_db.py` (from `backend`) before connecting the gateway.
 The backend and gateway must share the repository-root `pki/` directory (created on first run).
 The gateway uplink defaults to secure ML-KEM; plaintext uplinks are disabled by default.
 
@@ -67,6 +68,24 @@ also available under `/devices/{device_id}`.
 [docs/gateway-cloud-contract.md](docs/gateway-cloud-contract.md) documents the frames,
 persistence order and API endpoints. `python -m gateway.devcloud` remains available as a
 local stub for edge/gateway demonstrations.
+
+The dashboard reads that data back from FastAPI's REST API every 2 seconds. There is no
+dashboard WebSocket yet (`/ws/dashboard`, SCRUM-40). See [frontend/README.md](frontend/README.md).
+
+### Running the whole system
+
+Readings come from the 15 simulated meters, so all four parts must be running. Start the
+database once, then each part in its own terminal:
+
+```bash
+cd backend && poetry run python scripts/setup_db.py                       # once per database
+cd backend && poetry run uvicorn app.main:app --port 8000                 # FastAPI
+bash scripts/run_all.sh --skip-cloud                                      # gateway + meters
+cd frontend && npm run dev                                                # http://localhost:5173
+```
+
+`run_all.sh --skip-cloud` points the gateway at the real FastAPI instead of the stub and
+leaves the edge control prompt in that terminal; type `help` there.
 
 ## Tests
 
