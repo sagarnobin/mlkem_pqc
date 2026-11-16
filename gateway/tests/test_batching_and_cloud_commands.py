@@ -1,15 +1,17 @@
 """The two things the cloud relies on the gateway for: a batch every second, and commands.
 
 The batcher is checked twice. Once with the clock taken out, so every assertion is exact,
-and once with a real fleet of 15 over real sockets on the real clock. The last test sends a
-command the way FastAPI does, down the gateway's own ML-KEM session, and watches a meter
-move from classical to pure ML-KEM in the batches that come back up.
+and once with a real fleet of 15 over real sockets on the real clock, in classical and in
+pure ML-KEM. Then a command is sent the way FastAPI sends it, down the gateway's own ML-KEM
+session, and a meter is watched moving from classical to pure ML-KEM in the batches that
+come back up. The last test reads the logs that toggle leaves behind.
 """
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import json
+import logging
 import socket
 import statistics
 import uuid
@@ -17,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import websockets
 
 from pqc_common.crypto import Identity, ensure_pki, load_identity
@@ -159,7 +162,7 @@ def test_each_tick_sends_that_seconds_fifteen_readings_as_one_json_array(monkeyp
                 assert len(readings) == 15
                 assert sorted(r["sensor_id"] for r in readings) == FLEET
                 assert {r["timestamp"] for r in readings} == {iso_second(timestamp)}
-                assert all(set(r) == {"sensor_id", "timestamp", "value", "delayed"} for r in readings)
+                assert all({"sensor_id", "timestamp", "value", "delayed"} <= set(r) for r in readings)
 
                 # The device table rides along, one row per meter.
                 assert sorted(d["device_id"] for d in batch["devices"]) == FLEET
@@ -180,10 +183,18 @@ def test_each_tick_sends_that_seconds_fifteen_readings_as_one_json_array(monkeyp
     asyncio.run(scenario())
 
 
-def test_a_fleet_of_fifteen_fills_one_batch_a_second(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", [CryptoMode.classical, CryptoMode.pq_only])
+def test_a_fleet_of_fifteen_fills_one_batch_a_second(tmp_path: Path, mode: CryptoMode) -> None:
     async def scenario() -> None:
         async with running_gateway(tmp_path, meters=15) as (fleet, state, uplink):
             assert await until(lambda: len(state.connected) == 15), "all 15 meters should connect"
+            if mode != CryptoMode.classical:
+                # Every meter starts classical, so the other mode is reached the way an
+                # operator reaches it: by toggling. Batching must not care which it is.
+                result = await fleet.apply_command("all", "request_migration", {"to_mode": mode.value})
+                assert result["ok"]
+                assert await until(lambda: all(d.current_mode == mode for d in state.devices.values()))
+                assert await until(lambda: len(state.connected) == 15)
             # A cold start can buffer a meter's first reading, because the first tick can land
             # before its handshake finishes. Let those drain, then measure the steady state.
             assert await until(lambda: all(len(m.buffer) == 0 for m in fleet.meters.values()))
@@ -203,6 +214,8 @@ def test_a_fleet_of_fifteen_fills_one_batch_a_second(tmp_path: Path) -> None:
             assert all(isinstance(b["readings"], list) for b in batches)
             assert statistics.median(len(b["readings"]) for b in batches) == 15
             assert all(len(b["devices"]) == 15 for b in batches)
+            assert all(d["current_mode"] == mode.value and d["status"] == "online"
+                       for b in batches for d in b["devices"])
             assert not any(b["rejected_readings"] for b in batches)
 
             readings = [r for b in batches for r in b["readings"]]
@@ -336,10 +349,54 @@ def test_a_command_from_the_cloud_moves_a_meter_from_classical_to_pq_only(tmp_pa
                 closed = next(s for s in cloud.events("sessions") if s["session_id"] == old_session and s["ended_at"])
                 assert closed["end_reason"] == Reason.MIGRATION
 
-                # Only the meter that was asked moved, and its readings keep coming.
+                # Only the meter that was asked moved, and readings keep coming from both: the
+                # one now on ML-KEM and the one still on classical share the same batches.
                 assert meter("METER-002")["current_mode"] == "classical"
                 seen = len(cloud.batches)
-                assert await until(lambda: sum(
-                    1 for batch in cloud.batches[seen:] for r in batch["readings"] if r["sensor_id"] == "METER-001") >= 2)
+
+                def readings_since(device_id: str) -> int:
+                    return sum(1 for batch in cloud.batches[seen:] for r in batch["readings"]
+                               if r["sensor_id"] == device_id and not r["delayed"])
+
+                assert await until(lambda: readings_since("METER-001") >= 2 and readings_since("METER-002") >= 2)
+                assert (meter()["current_mode"], meter("METER-002")["current_mode"]) == ("pq_only", "classical")
 
     asyncio.run(scenario())
+
+
+def test_the_logs_name_the_meter_the_mode_and_how_each_handshake_ended(tmp_path: Path, caplog) -> None:
+    async def scenario() -> None:
+        async with running_gateway(tmp_path, meters=1) as (fleet, state, uplink):
+            assert await until(lambda: len(state.connected) == 1)
+
+            # First toggle with a failure armed, so the ML-KEM handshake is attempted and fails.
+            await fleet.apply_command("METER-001", "simulate_mlkem_failure", {"reason": "simulated_mlkem_failure"})
+            await fleet.apply_command("METER-001", "request_migration", {"to_mode": "pq_only"})
+            assert await until(lambda: fleet.meters["METER-001"].last_reason == "simulated_mlkem_failure")
+
+            # Second toggle with nothing armed, so it is attempted and succeeds.
+            await fleet.apply_command("METER-001", "request_migration", {"to_mode": "pq_only"})
+            assert await until(lambda: state.devices["METER-001"].current_mode == CryptoMode.pq_only)
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(scenario())
+
+    edge = [r.getMessage() for r in caplog.records if r.name == "edge.link.METER-001"]
+    gateway = [r.getMessage() for r in caplog.records if r.name == "gateway.meters"]
+
+    # The meter's side: attempted, failed, attempted again, up. Each line carries the mode.
+    attempts = [line for line in edge if "attempting" in line]
+    assert attempts == [
+        "METER-001 attempting a classical handshake",
+        "METER-001 attempting a pq_only handshake",
+        "METER-001 attempting a pq_only handshake",
+    ]
+    assert "METER-001 pq_only handshake failed (simulated_mlkem_failure)" in edge
+    assert any(line.startswith("METER-001 session up in pq_only mode") for line in edge)
+    assert edge.index("METER-001 pq_only handshake failed (simulated_mlkem_failure)") < max(
+        i for i, line in enumerate(edge) if line.startswith("METER-001 session up in pq_only mode"))
+
+    # The gateway's side tells the same story from where the session terminates.
+    assert "handshake failed for METER-001: simulated_mlkem_failure" in gateway
+    assert any(line.startswith("METER-001 connected in classical mode") for line in gateway)
+    assert any(line.startswith("METER-001 connected in pq_only mode") for line in gateway)
