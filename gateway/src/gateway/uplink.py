@@ -22,6 +22,8 @@ from pqc_common.protocol import (
     FrameReader,
     HandshakeFailed,
     ProtocolError,
+    Reason,
+    RecordError,
     SecureSession,
     WebSocketChannel,
     client_handshake,
@@ -70,6 +72,7 @@ class Uplink:
         async with websockets.connect(self.config.cloud_url, max_size=16 * 1024 * 1024) as socket:
             channel = WebSocketChannel(socket, peer=self.config.cloud_name)
             session: SecureSession | None = None
+            opened: tuple[str, CryptoMode] | None = None  # the session row to close when this ends
 
             if self.config.uplink_mode == "secure":
                 target = CryptoMode(self.config.uplink_target_mode)
@@ -84,6 +87,7 @@ class Uplink:
                     timeout=self.config.handshake_timeout,
                 )
                 session = outcome.session
+                opened = (outcome.session_id, outcome.mode_agreed)
                 self.state.open_cloud_session(outcome.session_id, outcome.mode_agreed, now())
                 self.state.add_handshake(
                     session_id=outcome.session_id,
@@ -94,17 +98,30 @@ class Uplink:
                 )
                 log.info("cloud session up in %s mode", outcome.mode_agreed.value)
 
-            self._channel, self._session = channel, session
-            self.connected = False
-            await self._send(channel, session, {
-                "type": GATEWAY_HELLO,
-                "gateway_id": self.config.gateway_id,
-                "uplink_mode": self.config.uplink_mode,
-            })
-            if not await self._flush():
-                raise ChannelClosed("cloud link failed while replaying buffered batches")
-            self.connected = True
-            await self._receive(channel, session)
+            end_reason = Reason.LINK_DOWN
+            try:
+                self._channel, self._session = channel, session
+                self.connected = False
+                await self._send(channel, session, {
+                    "type": GATEWAY_HELLO,
+                    "gateway_id": self.config.gateway_id,
+                    "uplink_mode": self.config.uplink_mode,
+                })
+                if not await self._flush():
+                    raise ChannelClosed("cloud link failed while replaying buffered batches")
+                self.connected = True
+                await self._receive(channel, session)
+            except asyncio.CancelledError:
+                end_reason = Reason.GATEWAY_SHUTDOWN
+                raise
+            except RecordError:
+                end_reason = Reason.RECORD_AUTHENTICATION_FAILED
+                raise
+            finally:
+                # Every session that opened gets its closing row, as the meters' sessions do.
+                # It travels in a buffered batch and reaches FastAPI once the link is back.
+                if opened is not None:
+                    self.state.close_cloud_session(*opened, end_reason)
 
     # -------------------------------------------------------------------- sending
 

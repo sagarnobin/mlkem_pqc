@@ -136,6 +136,12 @@ closes, with `ended_at` and `end_reason` filled in. Both rows repeat the real
 row. A failed handshake produces an already-closed session in a single row, because
 `handshake_events.session_id` is `NOT NULL` and needs something to point at.
 
+A batch never names the same session twice. If a session opened and closed inside one
+second, only the closed row is sent, so the upsert never has to write one row twice in a
+single statement. The gateway's own session to FastAPI follows the same rule as the meters'
+sessions: it is closed with `end_reason` `link_down` when the link drops, and that row
+arrives in the first replayed batch after the link is back.
+
 **Replays are not duplicates, and not new data either.** While FastAPI is down the gateway
 buffers up to 900 batches (15 minutes) and drops the oldest beyond that. On reconnect it
 sends them oldest first with `"replayed": true` before any current batch. Insert them the
