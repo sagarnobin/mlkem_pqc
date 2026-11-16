@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, DASHBOARD_WS_URL } from '../api/client';
 import { applyLiveMessage, parseLiveMessage } from '../api/liveFeed';
+import {
+  historyEvents,
+  IDLE_REPLAY,
+  mergeActivity,
+  messageEvents,
+  snapshotEvents,
+  type ActivityEvent,
+} from '../features/activity/activity';
 import { buildFleetView, type FleetSnapshot, type FleetView } from '../features/fleet/mapFleet';
 
 /** REST polling interval while the live feed is down. Batches arrive once a second. */
@@ -33,6 +41,8 @@ export interface LiveFleetState {
   view: FleetView | null;
   lastUpdated: Date | null;
   error: string | null;
+  /** Outages, recoveries, buffering and security events, newest first. */
+  activity: ActivityEvent[];
   refresh: () => void;
 }
 
@@ -66,6 +76,7 @@ export function useLiveFleet(pollMs: number = DEFAULT_POLL_MS): LiveFleetState {
   const [transport, setTransport] = useState<LiveTransport>('polling');
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [activity, setActivity] = useState<ActivityEvent[]>([]);
   const kickRef = useRef<() => void>(() => {});
 
   useEffect(() => {
@@ -83,7 +94,35 @@ export function useLiveFleet(pollMs: number = DEFAULT_POLL_MS): LiveFleetState {
     let pollTimer: number | undefined;
     let controller: AbortController | null = null;
 
+    let events: ActivityEvent[] = [];
+    let historyLoaded = false;
+    let replay = IDLE_REPLAY;
+
+    const addActivity = (incoming: ActivityEvent[]) => {
+      const merged = mergeActivity(events, incoming);
+      if (merged === events) return;
+      events = merged;
+      setActivity(merged);
+    };
+
+    // Recent history, once: uplink sessions, migrations and fallbacks from before the page opened.
+    async function loadHistory() {
+      try {
+        const [uplinkSessions, migrations, fallbacks] = await Promise.all([
+          api.sessions({ participant: 'FASTAPI', limit: 10 }),
+          api.migrationEvents({ limit: 20 }),
+          api.fallbackEvents({ limit: 20 }),
+        ]);
+        if (disposed) return;
+        historyLoaded = true;
+        addActivity(historyEvents({ uplinkSessions, migrations, fallbacks }));
+      } catch {
+        // Tried again after the next successful poll.
+      }
+    }
+
     const show = (next: FleetSnapshot) => {
+      if (snapshot) addActivity(snapshotEvents(snapshot, next, new Date().toISOString()));
       snapshot = next;
       setView(buildFleetView(next));
       setLastUpdated(new Date());
@@ -107,6 +146,7 @@ export function useLiveFleet(pollMs: number = DEFAULT_POLL_MS): LiveFleetState {
         if (disposed) return;
         // The feed knows better than the sessions table whether the gateway is still there.
         show(gatewayConnected === false ? { ...fresh, uplink: null } : fresh);
+        if (!historyLoaded) void loadHistory();
       } catch (caught) {
         if (disposed || (caught instanceof DOMException && caught.name === 'AbortError')) return;
         if (!socketOpen) {
@@ -152,6 +192,9 @@ export function useLiveFleet(pollMs: number = DEFAULT_POLL_MS): LiveFleetState {
           console.warn('dashboard feed rejected a message:', message.payload);
           return;
         }
+        const live = messageEvents(message, replay);
+        replay = live.replay;
+        addActivity(live.events);
         if (!snapshot) return; // the REST snapshot that follows onopen covers it
         const result = applyLiveMessage(snapshot, message, READINGS_WINDOW_MS);
         if (result.snapshot !== snapshot) show(result.snapshot);
@@ -167,6 +210,7 @@ export function useLiveFleet(pollMs: number = DEFAULT_POLL_MS): LiveFleetState {
         if (socketOpen) {
           socketOpen = false;
           gatewayConnected = null;
+          replay = IDLE_REPLAY; // a replay cut short cannot report its end
           schedulePoll(0); // fall back to polling straight away
         }
         setTransport('polling');
@@ -208,5 +252,5 @@ export function useLiveFleet(pollMs: number = DEFAULT_POLL_MS): LiveFleetState {
 
   const refresh = useCallback(() => kickRef.current(), []);
 
-  return { status, transport, view, lastUpdated, error, refresh };
+  return { status, transport, view, lastUpdated, error, activity, refresh };
 }
