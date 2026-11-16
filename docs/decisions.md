@@ -69,7 +69,7 @@ migration: nothing fell back, the meter is still protected.
 | The dashboard polls the REST API every 2 s until `/ws/dashboard` exists | temporary, replace with SCRUM-40 |
 | The schema lives in the repo as `backend/migrations/*.sql`, applied by `scripts/setup_db.py` | settled |
 | Base schema copied from the Design Documentation, with indexes and RLS added | settled, see below |
-| A batch that repeats a session upserts only its last copy | forced by Postgres, see below |
+| A batch that repeats a session upserts only its last copy | forced by Postgres, kept as a guard now the gateway also de-duplicates |
 | The suggested action on a meter card is the next migration step, not the final mode | follows from the backend |
 
 ### Why the schema moved into the repo
@@ -91,6 +91,10 @@ some quick migrations, arrives twice in the same batch. Postgres refuses an
 `INSERT … ON CONFLICT DO UPDATE` that touches one row twice, so the whole batch failed,
 the gateway connection dropped, and the events in that batch were lost. The later copy is
 the closed session, so it is the one kept. Devices get the same guard.
+
+The gateway now sends each session once per batch as well (see the contract). The
+backend keeps its own guard anyway, because it must not depend on every sender getting
+this right: one repeated row would otherwise cost a whole batch of events.
 
 ### Why polling and not a WebSocket
 
