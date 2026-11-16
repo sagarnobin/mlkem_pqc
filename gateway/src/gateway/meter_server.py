@@ -135,7 +135,10 @@ class MeterServer:
         if device_id:
             # The event references this meter, so the device row has to exist before it.
             device = self.state.device(device_id)
-            device.status = DeviceStatus.offline
+            # A failed migration leaves the meter on its old session, which is still up. Only
+            # a meter with no live session (a failed first connection) is offline.
+            if device_id not in self.state.connected:
+                device.status = DeviceStatus.offline
             if failure.peer_firmware:
                 device.firmware_version = failure.peer_firmware
         self.state.open_session(device_id, session_id, mode, started)

@@ -14,7 +14,7 @@ from pathlib import Path
 import websockets
 
 from pqc_common.crypto import Identity, ensure_pki, load_identity
-from pqc_common.models import CryptoMode
+from pqc_common.models import CryptoMode, DeviceStatus
 from pqc_common.protocol import (
     ChannelClosed,
     HandshakeFailed,
@@ -91,6 +91,42 @@ def test_a_failed_handshake_is_one_already_closed_session_row() -> None:
     event = batch["handshake_events"][0]
     assert (event["session_id"], event["success"], event["failure_reason"]) == (
         session_id, False, Reason.SIMULATED_MLKEM_FAILURE)
+
+
+def test_a_failed_migration_keeps_a_connected_meter_online() -> None:
+    """The meter's old session is still up, so it must not be reported offline."""
+    config = GatewayConfig()
+    state = GatewayState(config)
+    server = MeterServer(config, state, identity=None)
+    live_session = str(uuid.uuid4())
+    state.open_session("METER-007", live_session, CryptoMode.classical, now())
+    device = state.device("METER-007")
+    device.status, device.session_id = DeviceStatus.online, live_session
+    state.connected.add("METER-007")
+
+    failure = HandshakeFailed(
+        Reason.SIMULATED_MLKEM_FAILURE,
+        peer_id="METER-007",
+        modes_offered=["classical", "hybrid"],
+        mode_agreed=CryptoMode.hybrid,
+        session_id=str(uuid.uuid4()),
+    )
+    server._record_failed_handshake(failure, now())
+
+    meter = next(d for d in state.build_batch(1).to_dict()["devices"] if d["device_id"] == "METER-007")
+    assert meter["status"] == "online"
+    assert meter["session_id"] == live_session
+
+
+def test_a_failed_first_connection_leaves_the_meter_offline() -> None:
+    config = GatewayConfig()
+    state = GatewayState(config)
+    failure = HandshakeFailed(Reason.SIMULATED_MLKEM_FAILURE, peer_id="METER-008", session_id=str(uuid.uuid4()))
+
+    MeterServer(config, state, identity=None)._record_failed_handshake(failure, now())
+
+    meter = next(d for d in state.build_batch(1).to_dict()["devices"] if d["device_id"] == "METER-008")
+    assert meter["status"] == "offline"
 
 
 class FlakyCloud:
