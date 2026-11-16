@@ -1,10 +1,11 @@
 """The two things the cloud relies on the gateway for: a batch every second, and commands.
 
 The batcher is checked twice. Once with the clock taken out, so every assertion is exact,
-and once with a real fleet of 15 over real sockets on the real clock, in classical and in
-pure ML-KEM. Then a command is sent the way FastAPI sends it, down the gateway's own ML-KEM
-session, and a meter is watched moving from classical to pure ML-KEM in the batches that
-come back up. The last test reads the logs that toggle leaves behind.
+and once with a real fleet of 15 over real sockets on the real clock, in each of the three
+modes. Then commands are sent the way FastAPI sends them, down the gateway's own ML-KEM
+session: a meter is moved from classical to pure ML-KEM, walked up the ladder and back down
+one step at a time, and refused a step down the policy forbids, all watched in the batches
+that come back up. The last test reads the logs a toggle leaves behind.
 """
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ import websockets
 from pqc_common.crypto import Identity, ensure_pki, load_identity
 from pqc_common.models import Batch, CryptoMode, Reading
 from pqc_common.protocol import ChannelClosed, ProtocolError, Reason, WebSocketChannel, server_handshake
-from pqc_common.protocol.messages import BATCH, COMMAND
+from pqc_common.protocol.messages import BATCH, COMMAND, POLICY
 from pqc_common.timeutil import iso_second
 
 from edge.config import EdgeConfig
@@ -183,7 +184,7 @@ def test_each_tick_sends_that_seconds_fifteen_readings_as_one_json_array(monkeyp
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("mode", [CryptoMode.classical, CryptoMode.pq_only])
+@pytest.mark.parametrize("mode", [CryptoMode.classical, CryptoMode.hybrid, CryptoMode.pq_only])
 def test_a_fleet_of_fifteen_fills_one_batch_a_second(tmp_path: Path, mode: CryptoMode) -> None:
     async def scenario() -> None:
         async with running_gateway(tmp_path, meters=15) as (fleet, state, uplink):
@@ -290,6 +291,9 @@ class StubCloud:
             "target": target, "command": command, "params": params,
         })
 
+    async def policy(self, values: dict) -> None:
+        await self._session.send(self._channel, {"type": POLICY, "set_by": "test", "policy": values})
+
     def device(self, device_id: str) -> dict | None:
         """The meter's row in the newest batch, which is what a dashboard would show."""
         for batch in reversed(self.batches):
@@ -360,6 +364,131 @@ def test_a_command_from_the_cloud_moves_a_meter_from_classical_to_pq_only(tmp_pa
 
                 assert await until(lambda: readings_since("METER-001") >= 2 and readings_since("METER-002") >= 2)
                 assert (meter()["current_mode"], meter("METER-002")["current_mode"]) == ("pq_only", "classical")
+
+    asyncio.run(scenario())
+
+
+def test_one_meter_walks_the_ladder_up_and_back_down_while_its_neighbour_stays_put(tmp_path: Path) -> None:
+    ladder = ["hybrid", "pq_only", "hybrid", "classical"]
+    rank = {"classical": 0, "hybrid": 1, "pq_only": 2}
+
+    async def scenario() -> None:
+        ensure_pki(tmp_path, ["GATEWAY", "FASTAPI"])
+        cloud = StubCloud(load_identity(tmp_path, "FASTAPI"))
+
+        async with websockets.serve(cloud.handle, "127.0.0.1", 0, max_size=16 * 1024 * 1024) as listener:
+            url = f"ws://127.0.0.1:{listener.sockets[0].getsockname()[1]}/ws/gateway"
+            async with running_gateway(tmp_path, meters=2, cloud_url=url):
+                def meter(device_id: str = "METER-001") -> dict:
+                    return cloud.device(device_id) or {}
+
+                def migrations() -> list[dict]:
+                    return [m for m in cloud.events("migration_events") if m["device_id"] == "METER-001"]
+
+                assert await until(lambda: meter().get("status") == "online" and meter("METER-002").get("status") == "online")
+                neighbour_session = meter("METER-002")["session_id"]
+                current = "classical"
+
+                for step, target in enumerate(ladder, start=1):
+                    old_session = meter()["session_id"]
+                    await cloud.command("METER-001", "request_migration", {"to_mode": target})
+
+                    # The meter, named by its ID, ends up in the mode it was asked for.
+                    assert await until(lambda: meter().get("current_mode") == target and meter().get("status") == "online"), \
+                        f"METER-001 should reach {target} from {current}"
+                    new_session = meter()["session_id"]
+                    assert new_session and new_session != old_session
+
+                    # The attempt is reported: which meter, from where, to where, when, how it went.
+                    assert await until(lambda: len(migrations()) == step)
+                    report = migrations()[-1]
+                    assert (report["from_mode"], report["to_mode"], report["resulting_mode"]) == (current, target, target)
+                    assert (report["success"], report["failure_reason"]) == (True, None)
+                    assert report["occurred_at"]
+
+                    # The mode came from a fresh handshake on a new session, and the old one
+                    # closed because of the migration and nothing else.
+                    handshake = next(h for h in cloud.events("handshake_events") if h["session_id"] == new_session)
+                    assert (handshake["success"], handshake["mode_agreed"]) == (True, target)
+                    assert await until(lambda: any(
+                        s["session_id"] == old_session and s["end_reason"] == Reason.MIGRATION
+                        for s in cloud.events("sessions")))
+
+                    # A step down is an operator's rollback, and is logged as one.
+                    if rank[target] < rank[current]:
+                        assert await until(lambda: any(
+                            f["session_id"] == new_session for f in cloud.events("fallback_events")))
+                        rollback = next(f for f in cloud.events("fallback_events") if f["session_id"] == new_session)
+                        assert (rollback["device_id"], rollback["fallback_type"], rollback["reason"]) == (
+                            "METER-001", "deliberate_rollback", Reason.OPERATOR_ROLLBACK)
+
+                    # The neighbour was never asked, so it has not moved: same mode, same session.
+                    assert (meter("METER-002")["current_mode"], meter("METER-002")["session_id"]) == (
+                        "classical", neighbour_session)
+
+                    # And both keep sending, whatever mode the first one is in now.
+                    seen = len(cloud.batches)
+                    assert await until(lambda: {
+                        r["sensor_id"] for batch in cloud.batches[seen:] for r in batch["readings"] if not r["delayed"]
+                    } == {"METER-001", "METER-002"})
+                    current = target
+
+                # Four steps, four reports, in order, and only the two steps down were rollbacks.
+                assert [(m["from_mode"], m["to_mode"]) for m in migrations()] == [
+                    ("classical", "hybrid"), ("hybrid", "pq_only"), ("pq_only", "hybrid"), ("hybrid", "classical")]
+                assert len(cloud.events("fallback_events")) == 2
+                assert not any(m["device_id"] == "METER-002" for m in cloud.events("migration_events"))
+
+    asyncio.run(scenario())
+
+
+def test_a_step_down_the_policy_forbids_is_refused_and_reported(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        ensure_pki(tmp_path, ["GATEWAY", "FASTAPI"])
+        cloud = StubCloud(load_identity(tmp_path, "FASTAPI"))
+
+        async with websockets.serve(cloud.handle, "127.0.0.1", 0, max_size=16 * 1024 * 1024) as listener:
+            url = f"ws://127.0.0.1:{listener.sockets[0].getsockname()[1]}/ws/gateway"
+            async with running_gateway(tmp_path, meters=1, cloud_url=url) as (fleet, state, uplink):
+                def meter() -> dict:
+                    return cloud.device("METER-001") or {}
+
+                assert await until(lambda: meter().get("status") == "online")
+                await cloud.command("METER-001", "request_migration", {"to_mode": "hybrid"})
+                assert await until(lambda: meter().get("current_mode") == "hybrid" and meter().get("status") == "online")
+                session = meter()["session_id"]
+
+                # The dashboard forbids a protected meter from coming back weaker, then asks
+                # for exactly that.
+                await cloud.policy({"allow_classical_fallback": False})
+                assert await until(lambda: state.policy.allow_classical_fallback is False)
+                await cloud.command("METER-001", "request_migration", {"to_mode": "classical"})
+
+                # The attempt fails, and says so with the meter, both modes and the reason.
+                assert await until(lambda: any(not m["success"] for m in cloud.events("migration_events")))
+                refused = next(m for m in cloud.events("migration_events") if not m["success"])
+                assert (refused["device_id"], refused["from_mode"], refused["to_mode"]) == (
+                    "METER-001", "hybrid", "classical")
+                assert refused["failure_reason"] == Reason.CLASSICAL_NOT_ALLOWED
+                assert refused["resulting_mode"] == "hybrid"  # it stays where it was
+                assert refused["occurred_at"]
+
+                assert await until(lambda: any(not h["success"] for h in cloud.events("handshake_events")))
+                handshake = next(h for h in cloud.events("handshake_events") if not h["success"])
+                assert (handshake["device_id"], handshake["failure_reason"]) == (
+                    "METER-001", Reason.CLASSICAL_NOT_ALLOWED)
+
+                # Nothing changed for the meter: same mode, same session, not asking again.
+                assert await until(lambda: meter().get("status") == "online" and meter().get("target_mode") == "hybrid")
+                assert (meter()["current_mode"], meter()["session_id"]) == ("hybrid", session)
+                # It did not fall back to anything, so no fallback is logged.
+                assert cloud.events("fallback_events") == []
+
+                # And it keeps sending on the session it kept.
+                seen = len(cloud.batches)
+                assert await until(lambda: sum(
+                    1 for batch in cloud.batches[seen:] for r in batch["readings"] if not r["delayed"]) >= 2)
+                assert meter()["session_id"] == session
 
     asyncio.run(scenario())
 

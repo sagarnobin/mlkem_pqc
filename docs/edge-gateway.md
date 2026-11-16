@@ -146,15 +146,18 @@ changes it.
 python -m pytest shared/tests edge/tests gateway/tests
 ```
 
-44 tests, about a minute. `gateway/tests/test_end_to_end.py` runs a real fleet against a
+47 tests, about a minute and a half. `gateway/tests/test_end_to_end.py` runs a real fleet against a
 real gateway over real sockets and checks migration, the outage catch-up, a simulated
 ML-KEM failure, a rollback, key renewal and a policy refusal end to end.
 
 `gateway/tests/test_batching_and_cloud_commands.py` covers the cloud's side of the gateway:
-15 meters fill one batch of 15 readings every second in classical and in `pq_only`, a
+15 meters fill one batch of 15 readings every second in classical, hybrid and `pq_only`, a
 `request_migration` command sent down the gateway's own ML-KEM session moves a meter from
 classical to `pq_only` while its neighbour stays classical, and the logs name the meter,
-the mode and whether each handshake was attempted, succeeded or failed.
+the mode and whether each handshake was attempted, succeeded or failed. One meter is also
+walked up the ladder and back down by its ID (classical, hybrid, `pq_only`, hybrid,
+classical) with every step reported, and a step down that the policy forbids is refused,
+reported with its reason, and leaves the meter on the session it had.
 
 `gateway/tests/test_session_rows.py` holds the gateway to one row per session per batch,
 including the single closed row a failed handshake leaves, and checks that the gateway

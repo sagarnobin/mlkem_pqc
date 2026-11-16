@@ -97,7 +97,7 @@ table and whatever events happened. A real one, trimmed to two meters:
   ],
   "migration_events": [
     {"event_id": "fa7dc486-97bc-412e-ab65-68623604dfaf", "device_id": "METER-001",
-     "from_mode": "classical", "to_mode": "hybrid", "success": true,
+     "from_mode": "classical", "to_mode": "hybrid", "resulting_mode": "hybrid", "success": true,
      "failure_reason": null, "occurred_at": "2026-11-15T02:52:22.981791Z"}
   ],
   "fallback_events": [],
@@ -205,6 +205,11 @@ read API after restart as well as over the live stream.
 | `devices[].next_renewal_at` | `MeterData.renewalIn` — can also be derived as last `key_renewals.renewed_at` plus an hour |
 | `devices[].target_mode` | distinguishes "migrating to pq_only" from "sitting in hybrid" |
 | `fallback_events[].reason` | reason code behind a fallback |
+
+One field travels in every batch and has no column: `migration_events[].resulting_mode`,
+the mode the meter is in after the attempt. It is `to_mode` when the migration succeeded
+and `from_mode` when it failed, so the read API can derive it from `success`. The backend
+ignores it on the way in.
 
 The API exposes `GET /gateway/policy`, `PUT /gateway/policy` and `POST /gateway/commands`.
 Policy changes are saved even when the gateway is disconnected and are sent after its next
