@@ -134,6 +134,7 @@ class MeterLink:
 
         channel = TcpChannel(reader, writer, peer=self.config.gateway_name)
         injected = self.meter.take_kem_failure() if uses_kem(mode) else None
+        self.log.info("%s attempting a %s handshake", self.meter.device_id, mode.value)
         try:
             outcome = await asyncio.wait_for(
                 client_handshake(
@@ -151,10 +152,13 @@ class MeterLink:
             )
         except asyncio.TimeoutError as exc:
             await channel.close()
+            self.log.warning("%s %s handshake failed (%s)", self.meter.device_id, mode.value, Reason.TIMEOUT)
             raise HandshakeFailed(Reason.TIMEOUT, peer_id=self.config.gateway_name,
                                   modes_offered=modes_up_to(mode)) from exc
-        except (HandshakeFailed, ProtocolError, ChannelClosed):
+        except (HandshakeFailed, ProtocolError, ChannelClosed) as exc:
             await channel.close()
+            self.log.warning("%s %s handshake failed (%s)", self.meter.device_id, mode.value,
+                             getattr(exc, "reason", None) or type(exc).__name__)
             raise
 
         self._policy = outcome.policy or self._policy
@@ -181,7 +185,7 @@ class MeterLink:
         except HandshakeFailed as failure:
             if target == CryptoMode.classical or not self._fallback_allowed(failure):
                 raise
-            self.log.warning("%s %s handshake failed (%s), falling back to classical",
+            self.log.warning("%s falling back from %s to classical (%s)",
                              self.meter.device_id, target.value, failure.reason)
             connection = await self._attempt(CryptoMode.classical)
             kind = FallbackType.simulated if injected_reason else FallbackType.automatic
