@@ -240,6 +240,85 @@ def test_a_simulated_mlkem_failure_falls_back_to_classical(tmp_path: Path) -> No
     asyncio.run(scenario())
 
 
+def test_a_failure_between_hybrid_and_pure_mlkem_is_not_a_fallback(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        async with harness(tmp_path, meters=1) as (fleet, state, collected):
+            assert await until(lambda: len(state.connected) == 1)
+            await fleet.apply_command("METER-001", "request_migration", {"to_mode": "hybrid"})
+            assert await until(lambda: state.devices["METER-001"].current_mode == MODE.hybrid)
+            session_id = state.devices["METER-001"].session_id
+
+            await fleet.apply_command("METER-001", "simulate_mlkem_failure", {"reason": "simulated_mlkem_failure"})
+            await fleet.apply_command("METER-001", "request_migration", {"to_mode": "pq_only"})
+
+            assert await until(lambda: any(not m.success for m in collected.migrations))
+            failed = next(m for m in collected.migrations if not m.success)
+            assert (failed.from_mode, failed.to_mode, failed.resulting_mode) == (MODE.hybrid, MODE.pq_only, MODE.hybrid)
+            assert failed.failure_reason == "simulated_mlkem_failure"
+
+            # Still hybrid on the session it had, so nothing fell back and nothing says it did.
+            assert await until(lambda: state.devices["METER-001"].status == DeviceStatus.online)
+            assert state.devices["METER-001"].current_mode == MODE.hybrid
+            assert state.devices["METER-001"].session_id == session_id
+            before = len(collected.readings)
+            assert await until(lambda: len(collected.readings) > before)
+            assert collected.fallbacks == []
+
+    asyncio.run(scenario())
+
+
+async def reconnect_a_hybrid_meter_with_mlkem_failing(fleet, state, collected) -> None:
+    """Move the meter to hybrid, cut its link, and restore it with ML-KEM armed to fail once."""
+    assert await until(lambda: len(state.connected) == 1)
+    await fleet.apply_command("METER-001", "request_migration", {"to_mode": "hybrid"})
+    assert await until(lambda: state.devices["METER-001"].current_mode == MODE.hybrid)
+
+    await fleet.apply_command("METER-001", "simulate_outage", {"enabled": True})
+    assert await until(lambda: state.devices["METER-001"].status == DeviceStatus.offline)
+    await fleet.apply_command("METER-001", "simulate_mlkem_failure", {"reason": "simulated_mlkem_failure"})
+    await fleet.apply_command("METER-001", "simulate_outage", {"enabled": False})
+
+    assert await until(lambda: any(not h.success for h in collected.handshakes))
+    assert await until(lambda: len(state.connected) == 1
+                       and state.devices["METER-001"].status == DeviceStatus.online)
+
+
+def test_a_meter_coming_back_falls_back_to_classical_when_mlkem_will_not_start(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        async with harness(tmp_path, meters=1) as (fleet, state, collected):
+            await reconnect_a_hybrid_meter_with_mlkem_failing(fleet, state, collected)
+
+            # No session to keep this time, so the meter opens a classical one and says so.
+            assert state.devices["METER-001"].current_mode == MODE.classical
+            assert await until(lambda: bool(collected.fallbacks))
+            fallback = collected.fallbacks[-1]
+            assert (fallback.fallback_type, fallback.reason) == (FallbackType.simulated, "simulated_mlkem_failure")
+            failure = next(h for h in collected.handshakes if not h.success)
+            assert (failure.mode_agreed, failure.failure_reason) == (MODE.hybrid, "simulated_mlkem_failure")
+
+            before = len(collected.readings)
+            assert await until(lambda: len(collected.readings) > before)
+
+    asyncio.run(scenario())
+
+
+def test_with_classical_fallback_forbidden_a_meter_coming_back_retries_its_own_mode(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        async with harness(tmp_path, meters=1, allow_classical_fallback=False) as (fleet, state, collected):
+            await reconnect_a_hybrid_meter_with_mlkem_failing(fleet, state, collected)
+
+            # The policy shuts the classical door, so the meter waits and tries hybrid again.
+            assert state.devices["METER-001"].current_mode == MODE.hybrid
+            assert collected.fallbacks == []
+            # The only classical session is the one it started in, before it was protected.
+            assert len({s.session_id for s in collected.sessions if s.mode == MODE.classical}) == 1
+
+            before = len(collected.readings)
+            assert await until(lambda: len(collected.readings) > before)
+
+    asyncio.run(scenario())
+
+
 def test_a_rollback_is_logged_as_a_deliberate_fallback(tmp_path: Path) -> None:
     async def scenario() -> None:
         async with harness(tmp_path, meters=1) as (fleet, state, collected):
