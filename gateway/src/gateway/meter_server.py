@@ -216,8 +216,9 @@ class MeterServer:
             if kind == "migration":
                 self.state.add_migration(device_id, notice)
                 log.info("%s migration %s -> %s %s", device_id, notice.get("from_mode"),
-                         notice.get("to_mode"), "succeeded" if notice.get("success") else
-                         f"failed ({notice.get('reason')})")
+                         notice.get("to_mode"),
+                         f"succeeded, now {notice.get('to_mode')}" if notice.get("success") else
+                         f"failed ({notice.get('reason')}), still {notice.get('from_mode')}")
             elif kind == "fallback":
                 self.state.add_fallback(device_id, session_id, notice)
                 log.warning("%s fell back to %s (%s, %s)", device_id, notice.get("to_mode"),

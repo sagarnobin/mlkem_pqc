@@ -90,6 +90,6 @@ leaves the edge control prompt in that terminal; type `help` there.
 ## Tests
 
 ```bash
-python -m pytest shared/tests edge/tests gateway/tests    # edge and gateway, 36 tests
+python -m pytest shared/tests edge/tests gateway/tests    # edge and gateway, 47 tests
 cd backend && poetry run pytest                            # backend
 ```

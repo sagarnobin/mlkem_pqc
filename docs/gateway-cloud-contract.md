@@ -97,7 +97,7 @@ table and whatever events happened. A real one, trimmed to two meters:
   ],
   "migration_events": [
     {"event_id": "fa7dc486-97bc-412e-ab65-68623604dfaf", "device_id": "METER-001",
-     "from_mode": "classical", "to_mode": "hybrid", "success": true,
+     "from_mode": "classical", "to_mode": "hybrid", "resulting_mode": "hybrid", "success": true,
      "failure_reason": null, "occurred_at": "2026-11-15T02:52:22.981791Z"}
   ],
   "fallback_events": [],
@@ -135,6 +135,12 @@ closes, with `ended_at` and `end_reason` filled in. Both rows repeat the real
 `started_at`, so upserting on `session_id` is safe and the second write just completes the
 row. A failed handshake produces an already-closed session in a single row, because
 `handshake_events.session_id` is `NOT NULL` and needs something to point at.
+
+A batch never names the same session twice. If a session opened and closed inside one
+second, only the closed row is sent, so the upsert never has to write one row twice in a
+single statement. The gateway's own session to FastAPI follows the same rule as the meters'
+sessions: it is closed with `end_reason` `link_down` when the link drops, and that row
+arrives in the first replayed batch after the link is back.
 
 **Replays are not duplicates, and not new data either.** While FastAPI is down the gateway
 buffers up to 900 batches (15 minutes) and drops the oldest beyond that. On reconnect it
@@ -199,6 +205,11 @@ read API after restart as well as over the live stream.
 | `devices[].next_renewal_at` | `MeterData.renewalIn` — can also be derived as last `key_renewals.renewed_at` plus an hour |
 | `devices[].target_mode` | distinguishes "migrating to pq_only" from "sitting in hybrid" |
 | `fallback_events[].reason` | reason code behind a fallback |
+
+One field travels in every batch and has no column: `migration_events[].resulting_mode`,
+the mode the meter is in after the attempt. It is `to_mode` when the migration succeeded
+and `from_mode` when it failed, so the read API can derive it from `success`. The backend
+ignores it on the way in.
 
 The API exposes `GET /gateway/policy`, `PUT /gateway/policy` and `POST /gateway/commands`.
 Policy changes are saved even when the gateway is disconnected and are sent after its next

@@ -138,12 +138,18 @@ class MigrationEventRecord:
     failure_reason: str | None = None
     event_id: str = field(default_factory=_event_id)
 
+    @property
+    def resulting_mode(self) -> CryptoMode:
+        """Where the meter is after the attempt. A failed migration leaves it where it was."""
+        return CryptoMode(self.to_mode if self.success else self.from_mode)
+
     def to_dict(self) -> dict:
         return {
             "event_id": self.event_id,
             "device_id": self.device_id,
             "from_mode": CryptoMode(self.from_mode).value,
             "to_mode": CryptoMode(self.to_mode).value,
+            "resulting_mode": self.resulting_mode.value,  # live only: no column, derive from success
             "success": self.success,
             "failure_reason": self.failure_reason,
             "occurred_at": iso(self.occurred_at),
