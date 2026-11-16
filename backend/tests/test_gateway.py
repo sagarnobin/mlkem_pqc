@@ -204,6 +204,36 @@ def test_batch_upserts_in_foreign_key_order_and_is_idempotent() -> None:
     asyncio.run(scenario())
 
 
+def test_session_opened_and_closed_in_one_batch_is_upserted_once() -> None:
+    """A failed handshake opens and closes its session within one second, so the batch
+    carries that session twice. Postgres rejects an upsert that touches a row twice, so
+    only the later (closed) row may be sent."""
+
+    async def scenario() -> None:
+        payload = sample_batch()
+        opened = payload["sessions"][0]
+        closed = {**opened, "ended_at": opened["started_at"], "end_reason": "mlkem_handshake_failed"}
+        other = {**opened, "session_id": str(uuid.uuid4()), "participant_a": "METER-002"}
+        payload["sessions"] = [opened, other, closed]
+
+        session = RecordingSession()
+        await persist_batch(session, GatewayBatch.model_validate(payload))
+
+        sessions_stmt = next(s for s in session.statements if s.table.name == "sessions")
+        params = sessions_stmt.compile(dialect=postgresql.dialect()).params
+        sent = [
+            (str(params[f"session_id_m{i}"]), params[f"end_reason_m{i}"])
+            for i in range(len(payload["sessions"]))
+            if f"session_id_m{i}" in params
+        ]
+        assert sent == [
+            (opened["session_id"], "mlkem_handshake_failed"),
+            (other["session_id"], None),
+        ]
+
+    asyncio.run(scenario())
+
+
 def test_batch_rejects_bad_values_and_timezone_naive_timestamps() -> None:
     payload = sample_batch()
     payload["readings"][0]["value"] = 1200

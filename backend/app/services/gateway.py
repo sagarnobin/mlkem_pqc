@@ -17,16 +17,33 @@ from app.db.models import Session as SessionModel
 from app.schemas.gateway import GatewayBatch
 
 
+def _last_per_key(rows: list[dict], key: str) -> list[dict]:
+    """Keep only the last row for each key, in first-seen order.
+
+    Postgres refuses an INSERT ... ON CONFLICT DO UPDATE that touches the same row twice.
+    A batch can legitimately repeat a key: a session that opens and closes within the same
+    second (a failed handshake, a quick migration) arrives once open and once closed. The
+    later row is the newer state, so it wins.
+    """
+    latest: dict = {}
+    for row in rows:
+        latest[row[key]] = row  # dicts keep first-insertion order; the value is overwritten
+    return list(latest.values())
+
+
 async def persist_batch(session: AsyncSession, batch: GatewayBatch) -> None:
     """Persist one validated gateway batch atomically and idempotently."""
     if batch.devices:
-        rows = [
-            {
-                **device.model_dump(),
-                "updated_at": datetime.now(timezone.utc),
-            }
-            for device in batch.devices
-        ]
+        rows = _last_per_key(
+            [
+                {
+                    **device.model_dump(),
+                    "updated_at": datetime.now(timezone.utc),
+                }
+                for device in batch.devices
+            ],
+            "device_id",
+        )
         statement = insert(Device).values(rows)
         update_values = {
             column: getattr(statement.excluded, column)
@@ -53,7 +70,7 @@ async def persist_batch(session: AsyncSession, batch: GatewayBatch) -> None:
         await session.execute(statement)
 
     if batch.sessions:
-        rows = [item.model_dump() for item in batch.sessions]
+        rows = _last_per_key([item.model_dump() for item in batch.sessions], "session_id")
         statement = insert(SessionModel).values(rows)
         statement = statement.on_conflict_do_update(
             index_elements=[SessionModel.session_id],
