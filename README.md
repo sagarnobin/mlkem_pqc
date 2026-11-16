@@ -71,6 +71,6 @@ local stub for edge/gateway demonstrations.
 ## Tests
 
 ```bash
-python -m pytest shared/tests edge/tests gateway/tests    # edge and gateway, 36 tests
+python -m pytest shared/tests edge/tests gateway/tests    # edge and gateway, 41 tests
 cd backend && poetry run pytest                            # backend
 ```
