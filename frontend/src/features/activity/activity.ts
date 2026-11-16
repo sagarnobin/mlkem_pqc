@@ -186,6 +186,8 @@ export function snapshotEvents(previous: FleetSnapshot, next: FleetSnapshot, at:
     }
   }
 
+  events.splice(0, events.length, ...groupFleetWide(events, at));
+
   if (previous.uplink && !next.uplink) {
     events.push({
       id: `uplink-down:${previous.uplink.session_id}`, at, kind: 'outage', tone: 'alert',
@@ -202,6 +204,50 @@ export function snapshotEvents(previous: FleetSnapshot, next: FleetSnapshot, at:
   }
 
   return events;
+}
+
+/** When this many meters change the same way at once, show one row, not one per meter. */
+const GROUP_FROM = 3;
+
+const GROUP_TITLE: Record<string, (n: number) => string> = {
+  offline: (n) => `${n} meters went offline`,
+  online: (n) => `${n} meters back online`,
+  buffering: (n) => `${n} meters catching up on buffered readings`,
+  flushed: (n) => `${n} meters delivered their buffered readings`,
+};
+
+/**
+ * Collapse per-meter events of one kind into one row when many meters change together, as
+ * when the gateway restarts and every meter reconnects and flushes its buffer.
+ */
+function groupFleetWide(events: ActivityEvent[], at: string): ActivityEvent[] {
+  const groups = new Map<string, ActivityEvent[]>();
+  for (const event of events) {
+    const group = event.id.split(':')[0];
+    if (group in GROUP_TITLE) groups.set(group, [...(groups.get(group) ?? []), event]);
+  }
+  const result: ActivityEvent[] = [];
+  const emitted = new Set<string>();
+  for (const event of events) {
+    const group = event.id.split(':')[0];
+    const members = groups.get(group);
+    if (!members || members.length < GROUP_FROM) {
+      result.push(event);
+      continue;
+    }
+    if (emitted.has(group)) continue;
+    emitted.add(group);
+    const ids = members.map((member) => member.deviceId).filter(Boolean);
+    result.push({
+      id: `${group}-many:${at}`,
+      at,
+      kind: event.kind,
+      tone: event.tone,
+      title: GROUP_TITLE[group](members.length),
+      detail: ids.length <= 6 ? ids.join(', ') : `${ids.slice(0, 4).join(', ')} and ${ids.length - 4} more`,
+    });
+  }
+  return result;
 }
 
 // ---- live feed only --------------------------------------------------------------------------
@@ -256,12 +302,27 @@ export function messageEvents(
 
 // ---- the list --------------------------------------------------------------------------------
 
+function time(event: ActivityEvent): number {
+  const parsed = Date.parse(event.at);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+/** At the same instant, what broke is listed above what came up, e.g. a session that opened
+ *  and closed in the same moment reads "lost" on top, not "established". */
+const SAME_TIME_RANK: Record<ActivityKind, number> = {
+  outage: 2,
+  fallback: 2,
+  migration: 1,
+  buffer: 1,
+  recovery: 0,
+};
+
 /** Add events, newest first, without duplicates, keeping at most ACTIVITY_LIMIT. */
 export function mergeActivity(current: ActivityEvent[], incoming: ActivityEvent[]): ActivityEvent[] {
   if (!incoming.length) return current;
   const byId = new Map(current.map((event) => [event.id, event]));
   for (const event of incoming) if (!byId.has(event.id)) byId.set(event.id, event);
   return [...byId.values()]
-    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+    .sort((a, b) => time(b) - time(a) || SAME_TIME_RANK[b.kind] - SAME_TIME_RANK[a.kind])
     .slice(0, ACTIVITY_LIMIT);
 }

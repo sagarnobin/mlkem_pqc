@@ -146,8 +146,9 @@ socket ends, and now tells the dashboards with `gateway_status`.
 | Decision | Standing |
 |---|---|
 | Events are worked out in the browser, by comparing one fleet snapshot with the next | a choice, see below |
-| Meter offline and online events exist only while a dashboard is open | follows from the schema |
+| Meter offline and online events exist only while a dashboard is open and the gateway uplink is up | follows from the schema |
 | A gateway replay shows as a start and an end, not one row per batch | settled |
+| Three or more meters changing the same way at once show as one row | a choice, keeps a gateway restart from filling the timeline |
 | A simulated meter outage can only be ended from the edge CLI | follows from the design |
 
 ### Why the browser works out the events
@@ -159,6 +160,15 @@ snapshots finds the same transitions, and it works the same whether the data was
 polled. The cost: a meter outage that started and ended while no dashboard was open does not
 appear in the history. If the history matters for the customer report (SCRUM-35), a
 `device_status_events` table filled by ingest is the next step.
+
+While the uplink is down, the gateway's buffered batches point at its live device state, so
+when they are replayed they all carry the state at replay time. Changes during the outage
+show once, stamped when the replay reached the dashboard, and a meter that dropped and came
+back during the outage does not show at all.
+
+Pushed changes are stamped with the server's send time, polled ones with the browser's
+clock. A REST resync that raced a pushed batch keeps the live devices, so it never rolls the
+fleet back for a moment and logs a phantom recovery.
 
 ### Why a replay has no count at the start
 

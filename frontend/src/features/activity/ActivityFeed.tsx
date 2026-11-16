@@ -32,9 +32,17 @@ interface Ongoing {
 function ongoingProblems(view: FleetView): Ongoing[] {
   const problems: Ongoing[] = [];
   if (view.summary.uplinkMode === null) {
-    problems.push({ key: 'uplink', tone: 'alert', text: 'Gateway uplink down: batches are held at the gateway' });
+    problems.push({
+      key: 'uplink',
+      tone: 'alert',
+      text: 'Gateway uplink down: meter data is held at the gateway until it reconnects',
+    });
   }
-  const offline = view.meters.filter((meter) => meter.status === 'Offline').map((meter) => meter.id);
+  // With the uplink down, every meter goes quiet after 30 s although it is fine: its data is
+  // held at the gateway. Only call meters offline while the uplink is up.
+  const offline = view.summary.uplinkMode === null
+    ? []
+    : view.meters.filter((meter) => meter.status === 'Offline').map((meter) => meter.id);
   if (offline.length) {
     problems.push({
       key: 'offline',
@@ -65,7 +73,7 @@ export function ActivityFeed({ view, events }: ActivityFeedProps) {
         </p>
       </div>
 
-      <div className={`activity-now activity-now--${ongoing.length ? 'problem' : 'clear'}`} aria-live="polite">
+      <div className={`activity-now activity-now--${ongoing.length ? 'problem' : 'clear'}`}>
         <span className="activity-now__label">Right now</span>
         {ongoing.length ? (
           <ul className="activity-now__list">
