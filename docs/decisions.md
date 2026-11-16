@@ -61,3 +61,52 @@ migration: nothing fell back, the meter is still protected.
   `docs/gateway-cloud-contract.md`.
 - **ML-DSA.** Authentication stays classical ECDSA, as the spec decided. The identity
   module is one file, so swapping the signature algorithm is contained.
+
+## Fallback policy, 2026-11-17
+
+The migration ticket left the fallback policy to the team. The decision is to keep what the
+edge and the gateway already do, with no new behaviour: **availability first**. A meter does
+not stop reporting because ML-KEM would not start, and every time it ends up on a weaker
+mode than was asked for, that is recorded where the backend can see it.
+
+| Situation | What the meter does | What is recorded |
+|---|---|---|
+| A migration fails, up or down | Stays on its current session and mode. No retry until someone asks again | A failed `migration_event` with the reason; `resulting_mode` is the mode it was in |
+| A classical meter is asked to move up and ML-KEM will not start | Carries on in classical | The failed migration, a failed handshake, and a `fallback_event`: `simulated` when an operator armed the failure, `automatic` otherwise |
+| A migration fails between hybrid and pure ML-KEM | Stays in the protected mode it had | The failed migration only: nothing fell back |
+| A meter with no session (start, or back from an outage) cannot open hybrid or pure ML-KEM | Opens a classical session instead | A failed handshake and a `fallback_event`, typed as above |
+| An operator moves a meter down the ladder | Moves, on a new session | A successful migration and a `deliberate_rollback` fallback |
+| The gateway policy refuses the attempt | Keeps the session it has | A failed migration with the policy's reason code, and no fallback event |
+
+Classical fallback is allowed by default. The gateway policy can tighten that, at start
+(`--no-classical-fallback`, `--min-mode`, `--no-classical-only-meters`) or live through
+`PUT /gateway/policy`:
+
+- `allow_classical_fallback: false` stops a meter that has been protected from coming back
+  in classical. Its step down is refused with `classical_not_allowed`, and a meter coming
+  back from an outage keeps retrying the mode it had instead of dropping.
+- `min_required_mode` sets a floor. A meter that offers nothing at or above it is refused
+  with `policy_requires_pq`.
+- `allow_classical_only_meters: false` refuses a meter that can only do classical.
+
+### What this costs
+
+A session that fell back to classical is not quantum-safe until the meter is migrated
+again. Nothing moves it back up automatically, which is why every fallback is an event with
+a type and a reason.
+
+The strict settings trade the other way. A meter that cannot meet the policy stays offline
+and keeps retrying, so its readings wait in its own buffer rather than travel on a weaker
+session.
+
+### Where each rule is tested
+
+- Failed migration, fallback on the way up: `test_a_simulated_mlkem_failure_falls_back_to_classical`
+- Failure between hybrid and pure ML-KEM: `test_a_failure_between_hybrid_and_pure_mlkem_is_not_a_fallback`
+- Fallback on reconnect, allowed and forbidden: `test_a_meter_coming_back_falls_back_to_classical_when_mlkem_will_not_start`
+  and `test_with_classical_fallback_forbidden_a_meter_coming_back_retries_its_own_mode`
+- Rollback: `test_a_rollback_is_logged_as_a_deliberate_fallback` and the ladder test in
+  `test_batching_and_cloud_commands.py`
+- Refused step down: `test_a_step_down_the_policy_forbids_is_refused_and_reported`
+- Floor and classical-only refusals: `test_a_policy_floor_refuses_a_classical_meter` and
+  `gateway/tests/test_policy_and_validation.py`
