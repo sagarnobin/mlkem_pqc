@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api import controls, devices, events, gateway, health, readings, sessions
 from app.core.config import get_settings
 from app.db.session import dispose_engine
+from app.ws.dashboard import DashboardHub, router as dashboard_ws_router
 from app.ws.gateway import GatewayConnections, router as gateway_ws_router
 
 
@@ -27,6 +28,7 @@ def create_app() -> FastAPI:
     app = FastAPI(title="PQC Security Monitor API", version="0.1.0", lifespan=lifespan)
     app.state.settings = settings
     app.state.gateway_connections = GatewayConnections()
+    app.state.dashboard_hub = DashboardHub()
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
@@ -51,6 +53,7 @@ def create_app() -> FastAPI:
     app.include_router(controls.protocol)
     app.include_router(controls.simulator)
     app.include_router(gateway_ws_router)
+    app.include_router(dashboard_ws_router)
     return app
 
 
