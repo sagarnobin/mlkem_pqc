@@ -159,6 +159,21 @@ class GatewayState:
             )
         )
 
+    def close_cloud_session(self, session_id: str, mode: CryptoMode, reason: str) -> None:
+        """The link to FastAPI ended. The row waits in a buffered batch until the link is back."""
+        started_at = self._session_started.pop(session_id, now())
+        self._sessions.append(
+            SessionRecord(
+                session_id=session_id,
+                participant_a=self.config.gateway_id,
+                participant_b=self.config.cloud_name,
+                mode=mode,
+                started_at=started_at,
+                ended_at=now(),
+                end_reason=reason,
+            )
+        )
+
     def add_handshake(
         self,
         *,
@@ -216,7 +231,7 @@ class GatewayState:
             sequence=sequence,
             readings=self._readings,
             devices=[state for state in self.devices.values()],
-            sessions=self._sessions,
+            sessions=self._one_row_per_session(self._sessions),
             handshake_events=self._handshakes,
             migration_events=self._migrations,
             fallback_events=self._fallbacks,
@@ -227,6 +242,21 @@ class GatewayState:
         self._migrations, self._fallbacks, self._renewals = [], [], []
         self.rejected = 0
         return batch
+
+    @staticmethod
+    def _one_row_per_session(rows: list[SessionRecord]) -> list[SessionRecord]:
+        """Keep the newest row of each session.
+
+        A session that opens and closes inside the same second, which is what a failed
+        handshake is, would otherwise sit in the batch twice. The cloud upserts on
+        session_id, and one statement cannot write the same row twice, so the whole batch
+        would be refused. The closing row repeats started_at, so nothing is lost by
+        dropping the opening one.
+        """
+        newest: dict[str, SessionRecord] = {}
+        for row in rows:
+            newest[row.session_id] = row
+        return list(newest.values())
 
     def restore(self, batch: Batch) -> None:
         """Put an unsent batch's events back, so nothing is lost if the uplink buffer is full."""
