@@ -146,7 +146,7 @@ changes it.
 python -m pytest shared/tests edge/tests gateway/tests
 ```
 
-41 tests, about a minute. `gateway/tests/test_end_to_end.py` runs a real fleet against a
+44 tests, about a minute. `gateway/tests/test_end_to_end.py` runs a real fleet against a
 real gateway over real sockets and checks migration, the outage catch-up, a simulated
 ML-KEM failure, a rollback, key renewal and a policy refusal end to end.
 
@@ -155,6 +155,10 @@ ML-KEM failure, a rollback, key renewal and a policy refusal end to end.
 `request_migration` command sent down the gateway's own ML-KEM session moves a meter from
 classical to `pq_only` while its neighbour stays classical, and the logs name the meter,
 the mode and whether each handshake was attempted, succeeded or failed.
+
+`gateway/tests/test_session_rows.py` holds the gateway to one row per session per batch,
+including the single closed row a failed handshake leaves, and checks that the gateway
+closes its own session to FastAPI when that link drops.
 
 ## Not done here
 
