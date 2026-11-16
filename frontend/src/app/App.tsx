@@ -94,6 +94,7 @@ function App() {
       <p className={`dashboard-caption dashboard-caption--${fleet.status}`} aria-live="polite">
         <span className="dashboard-caption__dot" aria-hidden="true" />
         {LIVE_LABEL[fleet.status]}
+        {fleet.status === 'live' && (fleet.transport === 'websocket' ? ' · PUSHED' : ' · POLLING')}
         {fleet.lastUpdated && ` · UPDATED ${formatUpdated(fleet.lastUpdated)}`}
         {fleet.error && fleet.status !== 'live' && (
           <span className="dashboard-caption__error"> · {fleet.error}</span>

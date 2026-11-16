@@ -17,8 +17,9 @@ Open http://localhost:5173. The backend allows this origin by default (`CORS_ORI
 
 ## Live data
 
-The dashboard reads everything from the FastAPI backend's REST API; it never talks to
-Supabase, the gateway or the meters directly.
+The dashboard reads everything from the FastAPI backend; it never talks to Supabase, the
+gateway or the meters directly. It loads a snapshot over REST, then listens for changes on
+the live feed, `WS /ws/dashboard`.
 
 | What | Endpoint |
 |---|---|
@@ -27,10 +28,14 @@ Supabase, the gateway or the meters directly.
 | Gateway-to-FastAPI uplink mode | `GET /sessions?active=true&participant=FASTAPI` |
 | Open fallback alerts | `GET /fallback-events?acknowledged=false` |
 
-It polls these every 2 seconds, because the backend has no dashboard WebSocket yet
-(`/ws/dashboard`, SCRUM-40). Polling pauses while the tab is hidden. If the API drops out,
-the last known data stays on screen and is marked as stale, and the page reconnects on its
-own. When `/ws/dashboard` exists, only `src/hooks/useLiveFleet.ts` needs to change.
+After that first load, FastAPI pushes each saved gateway batch (readings, the fleet, new
+sessions and fallbacks) over the WebSocket, about once a second. The dashboard also re-reads
+the REST endpoints every 30 seconds, to pick up changes made elsewhere.
+
+If the WebSocket drops, the dashboard polls the REST endpoints every 2 seconds and
+reconnects on its own; the caption shows `LIVE · PUSHED` or `LIVE · POLLING`. If the API
+drops out too, the last known data stays on screen, marked as stale. The message format is
+in [docs/dashboard-websocket.md](../docs/dashboard-websocket.md).
 
 The backend's API address defaults to `http://localhost:8000`. To change it, copy
 `.env.example` to `.env.local` and set `VITE_API_BASE_URL`.
@@ -42,7 +47,8 @@ For real data, the backend, gateway and meters must be running; see the reposito
 | Path | Contents |
 |---|---|
 | `src/api/` | Response types and the fetch client for the backend |
-| `src/hooks/useLiveFleet.ts` | Polling, stale handling, pause while hidden |
+| `src/api/liveFeed.ts` | Live feed message types and how each one updates the fleet |
+| `src/hooks/useLiveFleet.ts` | REST snapshot, live feed, reconnect, polling fallback, stale handling |
 | `src/hooks/useBackendHealth.ts` | The `/health` check behind the header status |
 | `src/features/fleet/mapFleet.ts` | Rules that turn backend rows into meter cards and fleet totals |
 | `src/features/fleet/FleetSummary.tsx` | Fleet status numbers and the migration progress bar |

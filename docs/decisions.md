@@ -66,7 +66,7 @@ migration: nothing fell back, the meter is still protected.
 
 | Decision | Standing |
 |---|---|
-| The dashboard polls the REST API every 2 s until `/ws/dashboard` exists | temporary, replace with SCRUM-40 |
+| The dashboard polls the REST API every 2 s until `/ws/dashboard` exists | replaced by the live feed below |
 | The schema lives in the repo as `backend/migrations/*.sql`, applied by `scripts/setup_db.py` | settled |
 | Base schema copied from the Design Documentation, with indexes and RLS added | settled, see below |
 | A batch that repeats a session upserts only its last copy | forced by Postgres, kept as a guard now the gateway also de-duplicates |
@@ -96,10 +96,47 @@ The gateway now sends each session once per batch as well (see the contract). Th
 backend keeps its own guard anyway, because it must not depend on every sender getting
 this right: one repeated row would otherwise cost a whole batch of events.
 
-### Why polling and not a WebSocket
+### Why polling and not a WebSocket (at first)
 
 The backend's only WebSocket, `/ws/gateway`, is the gateway's authenticated ML-KEM uplink
 and is not something a browser can or should join. Until `/ws/dashboard` is built, the
 dashboard asks for the fleet, the last minute of readings, the uplink session and open
 fallbacks every 2 seconds. Batches arrive once a second, so the dashboard is at most about
 2 seconds behind. Only `frontend/src/hooks/useLiveFleet.ts` depends on how data arrives.
+
+## Dashboard live feed, 2026-11-16
+
+| Decision | Standing |
+|---|---|
+| `/ws/dashboard` pushes saved batches; the dashboard never sends actions over it | settled, actions stay on REST |
+| Only batches that were saved are pushed | settled |
+| One bounded queue per dashboard; a dashboard that falls behind is closed with 1013 | a choice, the limit (256) is not measured |
+| No replay after a reconnect: the dashboard reloads over REST | settled |
+| The dashboard pings every 5 s and treats 12 s of silence as a dead socket | a choice |
+| A disconnected gateway shows "No link" from `gateway_status`, not from the sessions table | settled |
+
+### Why push only after saving
+
+The feed and the REST API should never disagree. Broadcasting after `persist_batch`
+means a dashboard that reloads over REST sees at least what the feed showed it. The cost is
+the database round trip, a few milliseconds per batch.
+
+### Why a queue per dashboard
+
+Ingest calls the hub, so a slow browser must not be able to slow the gateway down.
+Broadcasting only puts messages on each dashboard's queue and returns; each dashboard has
+its own sender task. A dashboard that falls 256 messages behind (about two minutes) is
+closed with code 1013 rather than buffered without limit. It reconnects and reloads.
+
+### Why no replay
+
+Replaying missed messages would need a log with positions per dashboard. The REST API
+already answers "what is the state now", so a reconnecting dashboard asks it, then follows
+the feed again. Messages in the gap between the two are covered by the next batch, which
+always carries the whole fleet.
+
+### Why the gateway status comes from the socket
+
+A gateway that is killed never closes its uplink session row, so the sessions table showed
+it as connected until something else closed it. FastAPI knows the moment the gateway's
+socket ends, and now tells the dashboards with `gateway_status`.

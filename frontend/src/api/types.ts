@@ -17,8 +17,8 @@ export interface DeviceDto {
   next_renewal_at: string | null;
   session_id: string | null;
   last_reading_at: string | null;
-  created_at: string;
-  updated_at: string;
+  created_at?: string; // REST only; not in pushed telemetry
+  updated_at?: string;
 }
 
 export interface ReadingDto {

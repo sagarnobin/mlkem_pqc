@@ -2,7 +2,7 @@
 
 > **Status:** the frontend, backend APIs, and edge and gateway processes are in place.
 > The gateway streams batches to FastAPI over an authenticated ML-KEM WebSocket, and the
-> dashboard shows that data live through the REST API.
+> dashboard shows that data live: FastAPI pushes each saved batch over `/ws/dashboard`.
 
 ## Project structure
 
@@ -69,8 +69,10 @@ also available under `/devices/{device_id}`.
 persistence order and API endpoints. `python -m gateway.devcloud` remains available as a
 local stub for edge/gateway demonstrations.
 
-The dashboard reads that data back from FastAPI's REST API every 2 seconds. There is no
-dashboard WebSocket yet (`/ws/dashboard`, SCRUM-40). See [frontend/README.md](frontend/README.md).
+The dashboard loads a snapshot from FastAPI's REST API, then FastAPI pushes every saved
+batch to it over `WS /ws/dashboard`. If that socket drops, the dashboard polls REST every 2
+seconds until it is back. See [docs/dashboard-websocket.md](docs/dashboard-websocket.md) for
+the message format and [frontend/README.md](frontend/README.md).
 
 ### Running the whole system
 
