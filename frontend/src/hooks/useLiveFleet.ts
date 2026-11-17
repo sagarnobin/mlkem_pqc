@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, DASHBOARD_WS_URL } from '../api/client';
 import { applyLiveMessage, parseLiveMessage } from '../api/liveFeed';
+import {
+  historyEvents,
+  IDLE_REPLAY,
+  mergeActivity,
+  messageEvents,
+  snapshotEvents,
+  type ActivityEvent,
+} from '../features/activity/activity';
 import { buildFleetView, type FleetSnapshot, type FleetView } from '../features/fleet/mapFleet';
 
 /** REST polling interval while the live feed is down. Batches arrive once a second. */
@@ -33,6 +41,8 @@ export interface LiveFleetState {
   view: FleetView | null;
   lastUpdated: Date | null;
   error: string | null;
+  /** Outages, recoveries, buffering and security events, newest first. */
+  activity: ActivityEvent[];
   refresh: () => void;
 }
 
@@ -53,6 +63,27 @@ async function fetchSnapshot(signal: AbortSignal): Promise<FleetSnapshot> {
 }
 
 /**
+ * Merge a REST snapshot that raced a pushed batch: devices and readings stay live (with the
+ * REST-only fields filled in), the rest comes from REST. Fallbacks pushed since the request
+ * started (give or take a minute) are kept, since REST may not have seen them yet.
+ */
+function keepLive(live: FleetSnapshot, fresh: FleetSnapshot, requestedAt: string): FleetSnapshot {
+  const restDevices = new Map(fresh.devices.map((device) => [device.device_id, device]));
+  const restFallbacks = new Set(fresh.unacknowledgedFallbacks.map((event) => event.event_id));
+  const pushedFallbacks = live.unacknowledgedFallbacks.filter(
+    // A minute of margin covers clock skew between browser and server.
+    (event) =>
+      !restFallbacks.has(event.event_id) && Date.parse(event.occurred_at) >= Date.parse(requestedAt) - 60_000,
+  );
+  return {
+    devices: live.devices.map((device) => ({ ...restDevices.get(device.device_id), ...device })),
+    readings: live.readings,
+    uplink: live.uplink ?? fresh.uplink,
+    unacknowledgedFallbacks: [...pushedFallbacks, ...fresh.unacknowledgedFallbacks],
+  };
+}
+
+/**
  * Live fleet status for the dashboard.
  *
  * Loads a full snapshot over REST, then listens on WS /ws/dashboard and applies each pushed
@@ -66,6 +97,7 @@ export function useLiveFleet(pollMs: number = DEFAULT_POLL_MS): LiveFleetState {
   const [transport, setTransport] = useState<LiveTransport>('polling');
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [activity, setActivity] = useState<ActivityEvent[]>([]);
   const kickRef = useRef<() => void>(() => {});
 
   useEffect(() => {
@@ -83,7 +115,44 @@ export function useLiveFleet(pollMs: number = DEFAULT_POLL_MS): LiveFleetState {
     let pollTimer: number | undefined;
     let controller: AbortController | null = null;
 
-    const show = (next: FleetSnapshot) => {
+    let telemetryCount = 0; // pushed batches applied so far, to spot a resync racing one
+    let events: ActivityEvent[] = [];
+    let historyLoaded = false;
+    let replay = IDLE_REPLAY;
+
+    const addActivity = (incoming: ActivityEvent[]) => {
+      const merged = mergeActivity(events, incoming);
+      if (merged === events) return;
+      events = merged;
+      setActivity(merged);
+    };
+
+    // Recent history, once: uplink sessions, migrations and fallbacks from before the page opened.
+    async function loadHistory() {
+      try {
+        // The fallback endpoint lists unacknowledged events first, so ask for each kind:
+        // otherwise old open alerts would push newer acknowledged ones out of the page.
+        const [uplinkSessions, migrations, openFallbacks, closedFallbacks] = await Promise.all([
+          api.sessions({ participant: 'FASTAPI', limit: 10 }),
+          api.migrationEvents({ limit: 20 }),
+          api.fallbackEvents({ acknowledged: false, limit: 20 }),
+          api.fallbackEvents({ acknowledged: true, limit: 20 }),
+        ]);
+        if (disposed) return;
+        historyLoaded = true;
+        addActivity(historyEvents({ uplinkSessions, migrations, fallbacks: [...openFallbacks, ...closedFallbacks] }));
+      } catch {
+        // Tried again after the next successful poll.
+      }
+    }
+
+    /**
+     * Put a snapshot on screen. `at` stamps the changes it brings: the server's send time for
+     * pushed updates, the browser's clock for polled ones. `record: false` shows it without
+     * adding events, for corrections that are not news.
+     */
+    const show = (next: FleetSnapshot, at: string = new Date().toISOString(), record = true) => {
+      if (snapshot && record) addActivity(snapshotEvents(snapshot, next, at));
       snapshot = next;
       setView(buildFleetView(next));
       setLastUpdated(new Date());
@@ -102,11 +171,18 @@ export function useLiveFleet(pollMs: number = DEFAULT_POLL_MS): LiveFleetState {
       if (document.hidden && !socketOpen) return; // resumed by the visibilitychange listener
       controller?.abort();
       controller = new AbortController();
+      const pushesBefore = telemetryCount;
+      const startedAt = new Date().toISOString();
       try {
-        const fresh = await fetchSnapshot(controller.signal);
+        let fresh = await fetchSnapshot(controller.signal);
         if (disposed) return;
         // The feed knows better than the sessions table whether the gateway is still there.
-        show(gatewayConnected === false ? { ...fresh, uplink: null } : fresh);
+        if (gatewayConnected === false) fresh = { ...fresh, uplink: null };
+        // A batch pushed while the requests were out is newer than what REST read. Keep the
+        // live devices and readings, so a resync never rolls the fleet back for a moment.
+        if (snapshot && telemetryCount !== pushesBefore) fresh = keepLive(snapshot, fresh, startedAt);
+        show(fresh);
+        if (!historyLoaded) void loadHistory();
       } catch (caught) {
         if (disposed || (caught instanceof DOMException && caught.name === 'AbortError')) return;
         if (!socketOpen) {
@@ -152,9 +228,15 @@ export function useLiveFleet(pollMs: number = DEFAULT_POLL_MS): LiveFleetState {
           console.warn('dashboard feed rejected a message:', message.payload);
           return;
         }
+        const live = messageEvents(message, replay);
+        replay = live.replay;
+        addActivity(live.events);
         if (!snapshot) return; // the REST snapshot that follows onopen covers it
+        if (message.type === 'telemetry') telemetryCount += 1;
         const result = applyLiveMessage(snapshot, message, READINGS_WINDOW_MS);
-        if (result.snapshot !== snapshot) show(result.snapshot);
+        // welcome only corrects what REST said on load or reconnect (a dead gateway's session
+        // row that was never closed); the outage it reveals is not happening now.
+        if (result.snapshot !== snapshot) show(result.snapshot, message.timestamp, message.type !== 'welcome');
         if (result.resync) schedulePoll(0);
       };
 
@@ -167,6 +249,7 @@ export function useLiveFleet(pollMs: number = DEFAULT_POLL_MS): LiveFleetState {
         if (socketOpen) {
           socketOpen = false;
           gatewayConnected = null;
+          replay = IDLE_REPLAY; // a replay cut short cannot report its end
           schedulePoll(0); // fall back to polling straight away
         }
         setTransport('polling');
@@ -208,5 +291,5 @@ export function useLiveFleet(pollMs: number = DEFAULT_POLL_MS): LiveFleetState {
 
   const refresh = useCallback(() => kickRef.current(), []);
 
-  return { status, transport, view, lastUpdated, error, refresh };
+  return { status, transport, view, lastUpdated, error, activity, refresh };
 }

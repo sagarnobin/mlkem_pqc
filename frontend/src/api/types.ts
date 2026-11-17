@@ -47,6 +47,16 @@ export interface SessionDto {
   active: boolean;
 }
 
+export interface MigrationEventDto {
+  event_id: string;
+  device_id: string;
+  from_mode: CryptoMode;
+  to_mode: CryptoMode;
+  success: boolean;
+  failure_reason: string | null;
+  occurred_at: string;
+}
+
 export interface FallbackEventDto {
   event_id: string;
   device_id: string | null;

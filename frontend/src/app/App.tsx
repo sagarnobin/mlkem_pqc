@@ -1,4 +1,5 @@
 import { API_BASE_URL } from '../api/client';
+import { ActivityFeed } from '../features/activity/ActivityFeed';
 import { FleetSummary } from '../features/fleet/FleetSummary';
 import { MeterGrid } from '../features/meters/MeterGrid';
 import { SystemMap } from '../features/system-map/SystemMap';
@@ -105,6 +106,7 @@ function App() {
         <>
           <FleetSummary summary={fleet.view.summary} />
           <SystemMap links={fleet.view.links} />
+          <ActivityFeed view={fleet.view} events={fleet.activity} />
           <MeterGrid meters={fleet.view.meters} />
         </>
       ) : (

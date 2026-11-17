@@ -32,6 +32,13 @@ After that first load, FastAPI pushes each saved gateway batch (readings, the fl
 sessions and fallbacks) over the WebSocket, about once a second. The dashboard also re-reads
 the REST endpoints every 30 seconds, to pick up changes made elsewhere.
 
+The **System activity** panel lists what happened, newest first: meters going offline and
+coming back, the gateway uplink dropping and recovering, the gateway replaying batches it
+buffered while the API was away, meters catching up on readings they buffered, migrations
+and fallbacks. "Right now" sums up what is still wrong. On load it fills from the REST
+history (`/sessions?participant=FASTAPI`, `/migration-events`, `/fallback-events`); after
+that, events are worked out from each update, pushed or polled.
+
 If the WebSocket drops, the dashboard polls the REST endpoints every 2 seconds and
 reconnects on its own; the caption shows `LIVE · PUSHED` or `LIVE · POLLING`. If the API
 drops out too, the last known data stays on screen, marked as stale. The message format is
@@ -51,6 +58,7 @@ For real data, the backend, gateway and meters must be running; see the reposito
 | `src/hooks/useLiveFleet.ts` | REST snapshot, live feed, reconnect, polling fallback, stale handling |
 | `src/hooks/useBackendHealth.ts` | The `/health` check behind the header status |
 | `src/features/fleet/mapFleet.ts` | Rules that turn backend rows into meter cards and fleet totals |
+| `src/features/activity/` | The System activity timeline: outages, recoveries, buffering, migrations, fallbacks |
 | `src/features/fleet/FleetSummary.tsx` | Fleet status numbers and the migration progress bar |
 | `src/features/meters/` | Meter cards and their parts |
 | `src/features/system-map/` | The system map |

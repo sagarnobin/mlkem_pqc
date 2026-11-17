@@ -1,4 +1,4 @@
-import type { DeviceDto, FallbackEventDto, ReadingsPageDto, SessionDto } from './types';
+import type { DeviceDto, FallbackEventDto, MigrationEventDto, ReadingsPageDto, SessionDto } from './types';
 
 export const API_BASE_URL: string =
   (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/+$/, '')
@@ -56,6 +56,9 @@ export const api = {
     params: { active?: boolean; participant?: string; limit?: number },
     signal?: AbortSignal,
   ) => getJson<SessionDto[]>(`/sessions${query(params)}`, signal),
+
+  migrationEvents: (params: { limit?: number }, signal?: AbortSignal) =>
+    getJson<MigrationEventDto[]>(`/migration-events${query(params)}`, signal),
 
   fallbackEvents: (
     params: { acknowledged?: boolean; limit?: number },
