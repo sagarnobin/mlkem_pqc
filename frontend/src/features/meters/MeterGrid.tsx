@@ -3,9 +3,10 @@ import { MeterCard } from './MeterCard';
 
 interface MeterGridProps {
   meters: MeterData[];
+  emptyMessage?: string;
 }
 
-export function MeterGrid({ meters }: MeterGridProps) {
+export function MeterGrid({ meters, emptyMessage = 'No meters registered yet.' }: MeterGridProps) {
   return (
     <section className="section">
       <div className="section__header">
@@ -15,11 +16,15 @@ export function MeterGrid({ meters }: MeterGridProps) {
           Each meter is represented individually.
         </p>
       </div>
-      <div className="meter-grid">
-        {meters.map((meter) => (
-          <MeterCard key={meter.id} meter={meter} />
-        ))}
-      </div>
+      {meters.length === 0 ? (
+        <p className="meter-grid__empty">{emptyMessage}</p>
+      ) : (
+        <div className="meter-grid">
+          {meters.map((meter) => (
+            <MeterCard key={meter.id} meter={meter} />
+          ))}
+        </div>
+      )}
     </section>
   );
 }

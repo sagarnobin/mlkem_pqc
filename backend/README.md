@@ -98,7 +98,15 @@ Keep the real connection URL private. `.env` is ignored by Git. The backend adap
 
 If you do not have a database URL yet, you can leave `DATABASE_URL` empty temporarily. The server and docs can start, and tests that do not need a database can run; database-backed routes will not work and database-dependent tests will be skipped.
 
-For database-backed development, make sure your PostgreSQL database has the backend tables before starting. There are no migration files in `backend/migrations` yet, so use the schema/setup instructions provided by your team or database provider. From `backend`, verify the connection and expected tables:
+For database-backed development, create the backend tables first. From `backend`, apply every SQL file in `backend/migrations` in name order:
+
+```powershell
+poetry run python scripts/setup_db.py
+```
+
+The script records applied files in a `schema_migrations` table, so running it again only applies new files; `--status` lists applied and pending files without changing anything. `migrations/20261112_base_schema.sql` creates the enums, the 8 tables, their indexes and the default gateway policy, as specified in the team's Design Documentation; later files build on it. Add schema changes as new `YYYYMMDD_description.sql` files rather than editing applied ones.
+
+Verify the connection and expected tables:
 
 ```powershell
 poetry run python scripts/check_db.py

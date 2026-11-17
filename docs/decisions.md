@@ -62,6 +62,48 @@ migration: nothing fell back, the meter is still protected.
 - **ML-DSA.** Authentication stays classical ECDSA, as the spec decided. The identity
   module is one file, so swapping the signature algorithm is contained.
 
+## Dashboard and database, 2026-11-16
+
+| Decision | Standing |
+|---|---|
+| The dashboard polls the REST API every 2 s until `/ws/dashboard` exists | temporary, replace with SCRUM-40 |
+| The schema lives in the repo as `backend/migrations/*.sql`, applied by `scripts/setup_db.py` | settled |
+| Base schema copied from the Design Documentation, with indexes and RLS added | settled, see below |
+| A batch that repeats a session upserts only its last copy | forced by Postgres, kept as a guard now the gateway also de-duplicates |
+| The suggested action on a meter card is the next migration step, not the final mode | follows from the backend |
+
+### Why the schema moved into the repo
+
+The tables were first created by hand in one Supabase project, so a new database had no
+way to get them; the only migration in the repo altered tables it could not create.
+`20261112_base_schema.sql` creates the 4 enums and 8 tables exactly as the Design
+Documentation lists them, then `20261115_gateway_ingest_fields.sql` adds the live device
+fields. Two additions go beyond the spec: indexes for the queries the API actually runs,
+and row level security on every table. FastAPI connects as the table owner and is not
+affected; RLS only shuts out Supabase's public REST API, which the spec says nothing
+should use. `setup_db.py` records applied files in `schema_migrations`, so new schema
+changes go in new files.
+
+### Why sessions are de-duplicated before the upsert
+
+A session that opens and closes within one second, which is every failed handshake and
+some quick migrations, arrives twice in the same batch. Postgres refuses an
+`INSERT … ON CONFLICT DO UPDATE` that touches one row twice, so the whole batch failed,
+the gateway connection dropped, and the events in that batch were lost. The later copy is
+the closed session, so it is the one kept. Devices get the same guard.
+
+The gateway now sends each session once per batch as well (see the contract). The
+backend keeps its own guard anyway, because it must not depend on every sender getting
+this right: one repeated row would otherwise cost a whole batch of events.
+
+### Why polling and not a WebSocket
+
+The backend's only WebSocket, `/ws/gateway`, is the gateway's authenticated ML-KEM uplink
+and is not something a browser can or should join. Until `/ws/dashboard` is built, the
+dashboard asks for the fleet, the last minute of readings, the uplink session and open
+fallbacks every 2 seconds. Batches arrive once a second, so the dashboard is at most about
+2 seconds behind. Only `frontend/src/hooks/useLiveFleet.ts` depends on how data arrives.
+
 ## Fallback policy, 2026-11-17
 
 The migration ticket left the fallback policy to the team. The decision is to keep what the

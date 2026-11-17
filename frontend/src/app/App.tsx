@@ -1,64 +1,26 @@
-import { useCallback, useEffect, useState } from 'react';
+import { API_BASE_URL } from '../api/client';
+import { FleetSummary } from '../features/fleet/FleetSummary';
 import { MeterGrid } from '../features/meters/MeterGrid';
 import { SystemMap } from '../features/system-map/SystemMap';
-import { sampleMeters } from '../mocks/meterData';
-import { systemLinks } from '../mocks/dashboardData';
+import { useBackendHealth } from '../hooks/useBackendHealth';
+import { useLiveFleet, type LiveStatus } from '../hooks/useLiveFleet';
 
-const API_BASE_URL = 'http://localhost:8000';
+const LIVE_LABEL: Record<LiveStatus, string> = {
+  loading: 'LOADING LIVE DATA',
+  live: 'LIVE',
+  stale: 'CONNECTION LOST · SHOWING LAST KNOWN DATA',
+  error: 'LIVE DATA UNAVAILABLE',
+};
 
-type BackendStatus = 'checking' | 'online' | 'offline';
+function formatUpdated(date: Date | null): string {
+  return date
+    ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+    : '—';
+}
 
 function App() {
-  const [backendStatus, setBackendStatus] = useState<BackendStatus>('checking');
-  const [backendEnvironment, setBackendEnvironment] = useState<string | null>(null);
-  const [backendError, setBackendError] = useState<string | null>(null);
-
-  const checkBackend = useCallback(async () => {
-    setBackendStatus('checking');
-    setBackendError(null);
-
-    try {
-      const response = await fetch(`${API_BASE_URL}/health`, {
-        headers: { Accept: 'application/json' },
-      });
-      if (!response.ok) {
-        throw new Error(`Health check failed with HTTP ${response.status}`);
-      }
-
-      const payload: unknown = await response.json();
-      if (
-        typeof payload !== 'object'
-        || payload === null
-        || !('status' in payload)
-        || payload.status !== 'ok'
-      ) {
-        throw new Error('The backend returned an unexpected health response');
-      }
-
-      setBackendStatus('online');
-      setBackendEnvironment(
-        'env' in payload && typeof payload.env === 'string' ? payload.env : 'unknown',
-      );
-    } catch (error) {
-      setBackendStatus('offline');
-      setBackendEnvironment(null);
-      setBackendError(error instanceof Error ? error.message : 'Unable to reach the backend');
-    }
-  }, []);
-
-  useEffect(() => {
-    const initialCheckId = window.setTimeout(() => {
-      void checkBackend();
-    }, 0);
-    const intervalId = window.setInterval(() => {
-      void checkBackend();
-    }, 30_000);
-
-    return () => {
-      window.clearTimeout(initialCheckId);
-      window.clearInterval(intervalId);
-    };
-  }, [checkBackend]);
+  const health = useBackendHealth();
+  const fleet = useLiveFleet();
 
   return (
     <main className="app-shell">
@@ -70,23 +32,23 @@ function App() {
             <h1 className="app-header__title">Security monitor</h1>
           </div>
         </div>
-        <span className={`app-header__status app-header__status--${backendStatus}`} aria-live="polite">
+        <span className={`app-header__status app-header__status--${health.status}`} aria-live="polite">
           <span className="app-header__status-dot" />
-          {backendStatus === 'checking' && 'Checking API'}
-          {backendStatus === 'online' && 'API connected'}
-          {backendStatus === 'offline' && 'API unavailable'}
+          {health.status === 'checking' && 'Checking API'}
+          {health.status === 'online' && 'API connected'}
+          {health.status === 'offline' && 'API unavailable'}
         </span>
       </header>
 
       <section className="welcome-panel" aria-labelledby="welcome-title">
         <div className="welcome-panel__intro">
-          <p className="welcome-panel__eyebrow">POST-QUANTUM SECURITY · LIVE BACKEND CHECK</p>
+          <p className="welcome-panel__eyebrow">POST-QUANTUM SECURITY · LIVE FLEET DATA</p>
           <h2 className="welcome-panel__title" id="welcome-title">
             Welcome to your security command center.
           </h2>
           <p className="welcome-panel__description">
             Keep an eye on your post-quantum migration and the services protecting your device fleet.
-            The dashboard below currently uses sample meter data.
+            Meter readings, encryption modes and alerts below come live from the API.
           </p>
           <div className="welcome-panel__actions">
             <a
@@ -100,35 +62,59 @@ function App() {
             <button
               className="welcome-panel__retry"
               type="button"
-              onClick={() => void checkBackend()}
-              disabled={backendStatus === 'checking'}
+              onClick={() => {
+                void health.check();
+                fleet.refresh();
+              }}
+              disabled={health.status === 'checking'}
             >
-              {backendStatus === 'checking' ? 'Checking…' : 'Check connection'}
+              {health.status === 'checking' ? 'Checking…' : 'Check connection'}
             </button>
           </div>
         </div>
 
-        <aside className={`backend-card backend-card--${backendStatus}`} aria-live="polite">
+        <aside className={`backend-card backend-card--${health.status}`} aria-live="polite">
           <div className="backend-card__heading">
             <span className="backend-card__indicator" aria-hidden="true" />
             <span>BACKEND STATUS</span>
           </div>
           <p className="backend-card__status">
-            {backendStatus === 'checking' && 'Connecting to your API'}
-            {backendStatus === 'online' && 'Your API is online'}
-            {backendStatus === 'offline' && 'Could not reach your API'}
+            {health.status === 'checking' && 'Connecting to your API'}
+            {health.status === 'online' && 'Your API is online'}
+            {health.status === 'offline' && 'Could not reach your API'}
           </p>
           <code className="backend-card__url">{API_BASE_URL}</code>
-          {backendStatus === 'online' && (
-            <p className="backend-card__detail">Environment: {backendEnvironment}</p>
+          {health.status === 'online' && (
+            <p className="backend-card__detail">Environment: {health.environment}</p>
           )}
-          {backendError && <p className="backend-card__error">{backendError}</p>}
+          {health.error && <p className="backend-card__error">{health.error}</p>}
         </aside>
       </section>
 
-      <p className="dashboard-caption">DEMO OVERVIEW · SAMPLE METER DATA</p>
-      <SystemMap links={systemLinks} />
-      <MeterGrid meters={sampleMeters} />
+      <p className={`dashboard-caption dashboard-caption--${fleet.status}`} aria-live="polite">
+        <span className="dashboard-caption__dot" aria-hidden="true" />
+        {LIVE_LABEL[fleet.status]}
+        {fleet.lastUpdated && ` · UPDATED ${formatUpdated(fleet.lastUpdated)}`}
+        {fleet.error && fleet.status !== 'live' && (
+          <span className="dashboard-caption__error"> · {fleet.error}</span>
+        )}
+      </p>
+
+      {fleet.view ? (
+        <>
+          <FleetSummary summary={fleet.view.summary} />
+          <SystemMap links={fleet.view.links} />
+          <MeterGrid meters={fleet.view.meters} />
+        </>
+      ) : (
+        <section className="section">
+          <p className="meter-grid__empty">
+            {fleet.status === 'loading'
+              ? 'Loading fleet status from the API…'
+              : 'Could not load fleet status. Start the backend and the dashboard will connect automatically.'}
+          </p>
+        </section>
+      )}
     </main>
   );
 }
