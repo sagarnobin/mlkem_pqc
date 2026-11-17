@@ -146,9 +146,12 @@ changes it.
 python -m pytest shared/tests edge/tests gateway/tests
 ```
 
-47 tests, about a minute and a half. `gateway/tests/test_end_to_end.py` runs a real fleet against a
+50 tests, about a minute and a half. `gateway/tests/test_end_to_end.py` runs a real fleet against a
 real gateway over real sockets and checks migration, the outage catch-up, a simulated
-ML-KEM failure, a rollback, key renewal and a policy refusal end to end.
+ML-KEM failure, a rollback, key renewal and a policy refusal end to end. It also fails a
+migration from hybrid to `pq_only`, which must not count as a fallback, and brings a
+hybrid meter back from an outage with ML-KEM failing, once with classical fallback allowed
+and once with it forbidden. The fallback policy those tests hold is in `docs/decisions.md`.
 
 `gateway/tests/test_batching_and_cloud_commands.py` covers the cloud's side of the gateway:
 15 meters fill one batch of 15 readings every second in classical, hybrid and `pq_only`, a
