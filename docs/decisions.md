@@ -141,6 +141,7 @@ A gateway that is killed never closes its uplink session row, so the sessions ta
 it as connected until something else closed it. FastAPI knows the moment the gateway's
 socket ends, and now tells the dashboards with `gateway_status`.
 
+
 ## System activity timeline, 2026-11-16
 
 | Decision | Standing |
@@ -181,6 +182,7 @@ when the oldest batch was sent, and the count comes when it ends.
 `POST /devices/{id}/simulate-outage` cuts the meter's link to the gateway. Commands reach a
 meter over that same link, so a restore sent through the API waits at the gateway forever.
 Ending the outage belongs to the edge terminal, which is the meter's own control surface.
+
 
 ## Fallback policy, 2026-11-17
 
