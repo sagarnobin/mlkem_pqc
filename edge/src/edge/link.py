@@ -380,6 +380,7 @@ class MeterLink:
     async def _renew(self, connection: Connection) -> None:
         """Fresh key exchange on the same connection. Old keys are dropped on both sides."""
         payload, pending = start_rekey(connection.session)
+        payload["trigger"], self.meter.renewal_trigger = self.meter.renewal_trigger, "scheduled"
         await connection.session.send(connection.channel, payload)
         deadline = asyncio.get_running_loop().time() + self.config.handshake_timeout
         while True:
@@ -395,6 +396,8 @@ class MeterLink:
                 self.meter.next_renewal_at = now() + timedelta(seconds=self.config.renewal_seconds)
                 self.log.info("%s renewed its session keys (renewal %d)",
                               self.meter.device_id, connection.session.renewals)
+                # Tell the gateway when the next renewal is due, so the dashboard's timer resets.
+                await self._send_status(connection)
                 return
             await self._dispatch(connection, message)
 

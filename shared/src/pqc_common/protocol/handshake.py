@@ -470,9 +470,13 @@ async def client_rekey(channel: Channel, session: SecureSession, *, timeout: flo
 
 
 async def server_rekey(channel: Channel, session: SecureSession, request: dict) -> None:
+    """Answer a REKEY_INIT and switch to the renewed keys.
+
+    The CONFIRM leaves under the old keys and the new ones are installed straight after,
+    under the session's send lock, so a record sent by another task cannot land in between.
+    """
     secrets, answer = _server_secrets(session.mode, request)
     nonce_server = os.urandom(NONCE_BYTES)
-    await session.send(channel, {"type": REKEY_CONFIRM, "nonce": _b64(nonce_server), **answer})
     keys = derive_session_keys(
         secrets,
         nonce_client=_unb64(request.get("nonce", ""), "client nonce"),
@@ -480,5 +484,6 @@ async def server_rekey(channel: Channel, session: SecureSession, request: dict) 
         mode=session.mode.value,
         session_id=session.session_id,
     )
-    session.install_new_keys(keys)
-
+    await session.send_then_install(
+        channel, {"type": REKEY_CONFIRM, "nonce": _b64(nonce_server), **answer}, keys
+    )

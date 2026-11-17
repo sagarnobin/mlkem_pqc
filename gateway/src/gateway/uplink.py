@@ -16,7 +16,7 @@ from collections import deque
 import websockets
 
 from pqc_common.crypto import Identity
-from pqc_common.models import Batch, CryptoMode, modes_up_to
+from pqc_common.models import Batch, CryptoMode, RenewalTrigger, modes_up_to
 from pqc_common.protocol import (
     ChannelClosed,
     FrameReader,
@@ -27,8 +27,11 @@ from pqc_common.protocol import (
     SecureSession,
     WebSocketChannel,
     client_handshake,
+    finish_rekey,
+    start_rekey,
 )
-from pqc_common.protocol.messages import BATCH_ACK, COMMAND, GATEWAY_HELLO, POLICY
+from pqc_common.protocol.handshake import RekeyPending
+from pqc_common.protocol.messages import BATCH_ACK, COMMAND, GATEWAY_HELLO, POLICY, REKEY_CONFIRM
 from pqc_common.timeutil import now
 
 from gateway.config import GatewayConfig
@@ -48,6 +51,10 @@ class Uplink:
         self._session: SecureSession | None = None
         self._channel: WebSocketChannel | None = None
         self._lock = asyncio.Lock()
+        # The renewal waiting for the cloud's REKEY_CONFIRM, if one is in flight.
+        self._rekey: tuple[RekeyPending, asyncio.Future[None]] | None = None
+        self._tasks: set[asyncio.Task] = set()  # operator renewals, kept so they are not collected
+        self.renewals = 0
 
     # ----------------------------------------------------------------- lifecycle
 
@@ -110,7 +117,16 @@ class Uplink:
                 if not await self._flush():
                     raise ChannelClosed("cloud link failed while replaying buffered batches")
                 self.connected = True
-                await self._receive(channel, session)
+                renewer = (
+                    asyncio.create_task(self._renew_on_schedule(session))
+                    if session is not None and self.config.uplink_renewal_seconds > 0
+                    else None
+                )
+                try:
+                    await self._receive(channel, session)
+                finally:
+                    if renewer is not None:
+                        renewer.cancel()
             except asyncio.CancelledError:
                 end_reason = Reason.GATEWAY_SHUTDOWN
                 raise
@@ -165,6 +181,57 @@ class Uplink:
             self.buffer.popleft()
         return not self.buffer
 
+    # -------------------------------------------------------------------- renewal
+
+    async def _renew_on_schedule(self, session: SecureSession) -> None:
+        """Renew this session's keys every uplink_renewal_seconds while it stays up."""
+        while True:
+            await asyncio.sleep(self.config.uplink_renewal_seconds)
+            await self.renew_keys(RenewalTrigger.scheduled, session=session)
+
+    async def renew_keys(
+        self, trigger: RenewalTrigger, *, session: SecureSession | None = None
+    ) -> bool:
+        """Fresh key exchange with the cloud on the open session. Returns whether it worked.
+
+        Batches wait on the lock meanwhile: a record sent under the old keys after the
+        REKEY_INIT would not open once the cloud has switched to the new ones.
+        """
+        async with self._lock:
+            current, channel = self._session, self._channel
+            if current is None or channel is None or not self.connected:
+                return False  # plain uplink, or the link is down: nothing to renew
+            if session is not None and current is not session:
+                return False  # the session this timer belonged to has already ended
+            payload, pending = start_rekey(current)
+            done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+            self._rekey = (pending, done)
+            try:
+                await current.send(channel, payload)
+                await asyncio.wait_for(done, self.config.handshake_timeout)
+            except Exception as exc:
+                # The two sides may now disagree on the keys. Drop the link; the reconnect
+                # runs a full handshake, which gives fresh keys anyway.
+                log.warning("cloud key renewal failed (%s: %s), reconnecting", type(exc).__name__, exc)
+                self.connected = False
+                try:
+                    await channel.close()
+                except Exception:
+                    pass  # already gone
+                return False
+            finally:
+                self._rekey = None
+        self.renewals += 1
+        self.state.add_renewal(current.session_id, trigger)
+        log.info("renewed the cloud session keys (%s, renewal %d)", trigger.value, current.renewals)
+        return True
+
+    def _renew_soon(self, trigger: RenewalTrigger) -> None:
+        """Start a renewal without blocking the receive loop, which must read the CONFIRM."""
+        task = asyncio.create_task(self.renew_keys(trigger))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
     # ------------------------------------------------------------------ receiving
 
     async def _receive(self, channel, session: SecureSession | None) -> None:
@@ -176,7 +243,22 @@ class Uplink:
                     continue
                 message = session.unpack(frame) if session is not None else frame
                 kind = message.get("type")
-                if kind == COMMAND:
+                if kind == REKEY_CONFIRM and session is not None and self._rekey is not None:
+                    # Switch keys before reading the next frame: the cloud sends under the new
+                    # keys from here on.
+                    pending, done = self._rekey
+                    try:
+                        finish_rekey(session, pending, message)
+                    except Exception as exc:
+                        if not done.done():
+                            done.set_exception(exc)
+                        raise
+                    if not done.done():
+                        done.set_result(None)
+                elif kind == COMMAND:
+                    if message.get("command") == "renew_keys" and session is not None:
+                        # Renew the gateway's own session as well as the meters' sessions.
+                        self._renew_soon(RenewalTrigger.operator)
                     result = self.state.queue_command(
                         str(message.get("target", "all")),
                         str(message.get("command", "")),
@@ -197,6 +279,8 @@ class Uplink:
         finally:
             await frames.aclose()
             self.connected = False
+            if self._rekey is not None and not self._rekey[1].done():
+                self._rekey[1].set_exception(ChannelClosed("cloud link closed during key renewal"))
 
     def status(self) -> str:
         return (

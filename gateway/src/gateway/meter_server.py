@@ -43,6 +43,14 @@ from gateway.validation import validate_reading
 log = logging.getLogger("gateway.meters")
 
 
+def renewal_trigger(value: object) -> RenewalTrigger:
+    """The trigger a REKEY_INIT names. Older meters send none, which means the timer."""
+    try:
+        return RenewalTrigger(value)
+    except ValueError:
+        return RenewalTrigger.scheduled
+
+
 class MeterServer:
     def __init__(self, config: GatewayConfig, state: GatewayState, identity: Identity) -> None:
         self.config = config
@@ -170,8 +178,9 @@ class MeterServer:
                 self._take_status(device_id, session.session_id, message)
             elif kind == REKEY_INIT:
                 await server_rekey(channel, session, message)
-                self.state.add_renewal(session.session_id, RenewalTrigger.scheduled)
-                log.info("%s renewed its session keys", device_id)
+                trigger = renewal_trigger(message.get("trigger"))
+                self.state.add_renewal(session.session_id, trigger)
+                log.info("%s renewed its session keys (%s)", device_id, trigger.value)
             elif kind == COMMAND_ACK:
                 log.info("%s acknowledged a command: %s", device_id, message.get("detail"))
             elif kind == GOODBYE:

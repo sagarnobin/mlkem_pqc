@@ -76,6 +76,7 @@ def apply_control(meter: Meter, command: str, params: dict) -> dict:
         if not meter.link_up:
             return _fail(f"{meter.device_id} has no session to renew")
         meter.next_renewal_at = now()
+        meter.renewal_trigger = "operator"
         return _ok(f"{meter.device_id} will renew its keys now")
 
     known = ", ".join(sorted(PROTOCOL_COMMANDS | SIMULATOR_COMMANDS))
