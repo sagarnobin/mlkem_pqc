@@ -92,6 +92,24 @@ leaves the edge control prompt in that terminal; type `help` there.
 ## Tests
 
 ```bash
-python -m pytest shared/tests edge/tests gateway/tests    # edge and gateway, 47 tests
+python -m pytest shared/tests edge/tests gateway/tests    # edge and gateway, 50 tests
 cd backend && poetry run pytest                            # backend
 ```
+
+## END TO END STEP BY STEP DEMO
+
+```bash
+poetry run uvicorn app.main:app --port 8000
+```
+Check that http://127.0.0.1:8000/health
+
+```bash
+python -m gateway --listen-port 9443 --cloud-url ws://127.0.0.1:8000/ws/gateway --uplink secure
+```
+
+```bash
+python -m edge --gateway-port 9443 --meters 15
+```
+1. Open http://127.0.0.1:8000/devices in the browser. You should see 15 meters with "status":"online"
+2. Open http://127.0.0.1:8000/readings/latest. It should show one fresh reading per meter.
+3. Check Database
