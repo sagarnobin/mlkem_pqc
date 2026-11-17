@@ -187,6 +187,8 @@ export function toMeter(
     renewalIn: status === 'Offline' ? 'paused' : formatRenewal(device.next_renewal_at, now),
     bufferHeld: device.buffer_held,
     action,
+    // The API refuses a rollback while a meter is offline or migrating, or already classical.
+    canRollBack: status !== 'Offline' && status !== 'Migrating' && device.current_mode !== 'classical',
     migrationNote,
     offlineNote,
   };

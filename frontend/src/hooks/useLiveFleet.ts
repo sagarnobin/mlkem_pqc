@@ -44,6 +44,8 @@ export interface LiveFleetState {
   /** Outages, recoveries, buffering and security events, newest first. */
   activity: ActivityEvent[];
   refresh: () => void;
+  /** Acknowledge every open fallback alert of one meter. Rejects if the API refuses. */
+  acknowledgeFallbacks: (deviceId: string) => Promise<void>;
 }
 
 async function fetchSnapshot(signal: AbortSignal): Promise<FleetSnapshot> {
@@ -67,13 +69,20 @@ async function fetchSnapshot(signal: AbortSignal): Promise<FleetSnapshot> {
  * REST-only fields filled in), the rest comes from REST. Fallbacks pushed since the request
  * started (give or take a minute) are kept, since REST may not have seen them yet.
  */
-function keepLive(live: FleetSnapshot, fresh: FleetSnapshot, requestedAt: string): FleetSnapshot {
+function keepLive(
+  live: FleetSnapshot,
+  fresh: FleetSnapshot,
+  requestedAt: string,
+  acknowledged: ReadonlySet<string>,
+): FleetSnapshot {
   const restDevices = new Map(fresh.devices.map((device) => [device.device_id, device]));
   const restFallbacks = new Set(fresh.unacknowledgedFallbacks.map((event) => event.event_id));
   const pushedFallbacks = live.unacknowledgedFallbacks.filter(
     // A minute of margin covers clock skew between browser and server.
     (event) =>
-      !restFallbacks.has(event.event_id) && Date.parse(event.occurred_at) >= Date.parse(requestedAt) - 60_000,
+      !restFallbacks.has(event.event_id) &&
+      !acknowledged.has(event.event_id) &&
+      Date.parse(event.occurred_at) >= Date.parse(requestedAt) - 60_000,
   );
   return {
     devices: live.devices.map((device) => ({ ...restDevices.get(device.device_id), ...device })),
@@ -99,6 +108,7 @@ export function useLiveFleet(pollMs: number = DEFAULT_POLL_MS): LiveFleetState {
   const [error, setError] = useState<string | null>(null);
   const [activity, setActivity] = useState<ActivityEvent[]>([]);
   const kickRef = useRef<() => void>(() => {});
+  const acknowledgeRef = useRef<(deviceId: string) => Promise<void>>(async () => {});
 
   useEffect(() => {
     let disposed = false;
@@ -116,6 +126,16 @@ export function useLiveFleet(pollMs: number = DEFAULT_POLL_MS): LiveFleetState {
     let controller: AbortController | null = null;
 
     let telemetryCount = 0; // pushed batches applied so far, to spot a resync racing one
+    // Alerts acknowledged from this page. A REST read that started before the acknowledgement
+    // can still list them as open, so they are filtered out of every snapshot shown.
+    const acknowledged = new Set<string>();
+    const withoutAcknowledged = (next: FleetSnapshot): FleetSnapshot =>
+      next.unacknowledgedFallbacks.some((event) => acknowledged.has(event.event_id))
+        ? {
+            ...next,
+            unacknowledgedFallbacks: next.unacknowledgedFallbacks.filter((event) => !acknowledged.has(event.event_id)),
+          }
+        : next;
     let events: ActivityEvent[] = [];
     let historyLoaded = false;
     let replay = IDLE_REPLAY;
@@ -151,7 +171,8 @@ export function useLiveFleet(pollMs: number = DEFAULT_POLL_MS): LiveFleetState {
      * pushed updates, the browser's clock for polled ones. `record: false` shows it without
      * adding events, for corrections that are not news.
      */
-    const show = (next: FleetSnapshot, at: string = new Date().toISOString(), record = true) => {
+    const show = (incoming: FleetSnapshot, at: string = new Date().toISOString(), record = true) => {
+      const next = withoutAcknowledged(incoming);
       if (snapshot && record) addActivity(snapshotEvents(snapshot, next, at));
       snapshot = next;
       setView(buildFleetView(next));
@@ -180,7 +201,7 @@ export function useLiveFleet(pollMs: number = DEFAULT_POLL_MS): LiveFleetState {
         if (gatewayConnected === false) fresh = { ...fresh, uplink: null };
         // A batch pushed while the requests were out is newer than what REST read. Keep the
         // live devices and readings, so a resync never rolls the fleet back for a moment.
-        if (snapshot && telemetryCount !== pushesBefore) fresh = keepLive(snapshot, fresh, startedAt);
+        if (snapshot && telemetryCount !== pushesBefore) fresh = keepLive(snapshot, fresh, startedAt, acknowledged);
         show(fresh);
         if (!historyLoaded) void loadHistory();
       } catch (caught) {
@@ -271,6 +292,19 @@ export function useLiveFleet(pollMs: number = DEFAULT_POLL_MS): LiveFleetState {
         connect();
       }
     };
+    acknowledgeRef.current = async (deviceId) => {
+      const open = snapshot?.unacknowledgedFallbacks.filter((event) => event.device_id === deviceId) ?? [];
+      try {
+        // One request per alert; stop at the first refusal so the error names what failed.
+        for (const event of open) {
+          await api.acknowledgeFallback(event.event_id);
+          acknowledged.add(event.event_id);
+        }
+      } finally {
+        // Not news, so no activity row: the alerts that were acknowledged leave the screen.
+        if (!disposed && snapshot && open.length) show(snapshot, undefined, false);
+      }
+    };
     document.addEventListener('visibilitychange', onVisibility);
     schedulePoll(0);
     connect();
@@ -290,6 +324,7 @@ export function useLiveFleet(pollMs: number = DEFAULT_POLL_MS): LiveFleetState {
   }, [pollMs]);
 
   const refresh = useCallback(() => kickRef.current(), []);
+  const acknowledgeFallbacks = useCallback((deviceId: string) => acknowledgeRef.current(deviceId), []);
 
-  return { status, transport, view, lastUpdated, error, activity, refresh };
+  return { status, transport, view, lastUpdated, error, activity, refresh, acknowledgeFallbacks };
 }

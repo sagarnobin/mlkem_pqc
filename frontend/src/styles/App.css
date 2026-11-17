@@ -138,6 +138,39 @@ body {
   margin-bottom: var(--space-5);
 }
 
+/* A section header with a control on the right; the control drops below on narrow screens */
+.section__header--with-action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.meter-grid__renew {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-1);
+  max-width: 280px;
+}
+
+.meter-grid__renew-btn { width: auto; margin-top: 0; }
+
+.meter-grid__renew-note {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  text-align: right;
+}
+
+.meter-grid__renew-note--error { color: var(--status-downgrade); }
+
+@media (max-width: 600px) {
+  .meter-grid__renew { align-items: flex-start; max-width: none; }
+  .meter-grid__renew-note { text-align: left; }
+}
+
 .section__title {
   font-family: var(--font-ui);
   font-size: 15px;
@@ -379,6 +412,30 @@ body {
   border-color: var(--border-subtle);
   cursor: not-allowed;
   opacity: 0.6;
+}
+
+/* Second click of a roll back: lowers security, so it looks like it */
+.meter-btn--danger {
+  background: rgba(248,113,113,.15);
+  color: var(--status-downgrade);
+  border-color: rgba(248,113,113,.4);
+}
+
+/* Two buttons on one card: only the first is pushed to the bottom */
+.meter-btn + .meter-btn { margin-top: 0; }
+
+/* A command button that is waiting for the API or the meter */
+.meter-btn[aria-busy="true"] {
+  cursor: progress;
+  opacity: 0.7;
+}
+
+/* Why a command was refused, under the button */
+.meter-card__action-error {
+  margin: 0;
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--status-downgrade);
 }
 
 /* ════════════════════════════════════════════════════════════════════════════

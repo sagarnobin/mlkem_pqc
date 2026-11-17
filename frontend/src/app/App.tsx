@@ -1,4 +1,5 @@
-import { API_BASE_URL } from '../api/client';
+import { API_BASE_URL, api } from '../api/client';
+import type { MeterAction } from '../types';
 import { ActivityFeed } from '../features/activity/ActivityFeed';
 import { FleetSummary } from '../features/fleet/FleetSummary';
 import { MeterGrid } from '../features/meters/MeterGrid';
@@ -17,6 +18,19 @@ function formatUpdated(date: Date | null): string {
   return date
     ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
     : '—';
+}
+
+/**
+ * Send a meter's button action to the API. The API answers 202 once the gateway has the
+ * command; the meter's new state then arrives over the live feed like any other change.
+ */
+async function sendMeterAction(meterId: string, action: MeterAction): Promise<void> {
+  if (action === 'Roll back') await api.rollback(meterId);
+  else await api.migrate(meterId);
+}
+
+async function renewMeterKeys(): Promise<void> {
+  await api.renewKeys();
 }
 
 function App() {
@@ -107,7 +121,12 @@ function App() {
           <FleetSummary summary={fleet.view.summary} />
           <SystemMap links={fleet.view.links} />
           <ActivityFeed view={fleet.view} events={fleet.activity} />
-          <MeterGrid meters={fleet.view.meters} />
+          <MeterGrid
+            meters={fleet.view.meters}
+            onAction={sendMeterAction}
+            onAcknowledge={fleet.acknowledgeFallbacks}
+            onRenewKeys={renewMeterKeys}
+          />
         </>
       ) : (
         <section className="section">

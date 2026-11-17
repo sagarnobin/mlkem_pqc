@@ -1,11 +1,22 @@
-import type { MeterData, MeterStatus } from '../../types';
+import { useEffect, useState } from 'react';
+import type { MeterAction, MeterData, MeterStatus } from '../../types';
 import { Sparkline } from './Sparkline';
 import { ModeChip } from './ModeChip';
 import { StatusPill } from './StatusPill';
 
 interface MeterCardProps {
   meter: MeterData;
+  /** Sends the card's action to the API. Rejects with a message the card shows. */
+  onAction?: (meterId: string, action: MeterAction) => Promise<void>;
+  /** Acknowledges the meter's open fallback alerts. Rejects with a message the card shows. */
+  onAcknowledge?: (meterId: string) => Promise<void>;
 }
+
+/** Actions that send a command; the others only describe what is happening. */
+const COMMANDS: ReadonlySet<MeterAction> = new Set(['Migrate to hybrid', 'Migrate to ML-KEM', 'Roll back']);
+
+/** Give up waiting for the live feed to show the change after this long. */
+const SEND_TIMEOUT_MS = 15_000;
 
 // Pick sparkline colour by status
 const SPARK_COLOR: Record<MeterStatus, string> = {
@@ -26,9 +37,64 @@ const ACTION_CLASS: Record<string, string> = {
   'Migration running':  'meter-btn meter-btn--muted',
 };
 
-export function MeterCard({ meter }: MeterCardProps) {
+export function MeterCard({ meter, onAction, onAcknowledge }: MeterCardProps) {
   const sparkColor = SPARK_COLOR[meter.status];
   const hasReading = meter.status !== 'Offline' && meter.watts !== null;
+  // The command in flight, and the meter's state when it was sent. The buttons stay busy
+  // until the live feed shows the meter changing (status or mode), or the wait times out.
+  const stateKey = `${meter.status}|${meter.toGateway}`;
+  const [pending, setPending] = useState<{ action: MeterAction; from: string } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  // Rolling back lowers security, so it takes a second click to confirm.
+  const [confirmRollBack, setConfirmRollBack] = useState(false);
+  const sending = pending !== null && pending.from === stateKey;
+
+  useEffect(() => {
+    if (!sending) return;
+    const timer = window.setTimeout(() => setPending(null), SEND_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [sending]);
+
+  useEffect(() => {
+    if (!confirmRollBack) return;
+    const timer = window.setTimeout(() => setConfirmRollBack(false), 4_000);
+    return () => window.clearTimeout(timer);
+  }, [confirmRollBack]);
+
+  const isCommand = meter.action !== null && COMMANDS.has(meter.action);
+
+  async function run(action: MeterAction) {
+    if (!onAction) return;
+    setError(null);
+    setConfirmRollBack(false);
+    setPending({ action, from: stateKey });
+    try {
+      await onAction(meter.id, action);
+    } catch (caught) {
+      setPending(null);
+      setError(caught instanceof Error ? caught.message : 'The command could not be sent');
+    }
+  }
+
+  function rollBack() {
+    if (confirmRollBack) void run('Roll back');
+    else setConfirmRollBack(true);
+  }
+
+  const [acknowledging, setAcknowledging] = useState(false);
+
+  async function acknowledge() {
+    if (!onAcknowledge) return;
+    setError(null);
+    setAcknowledging(true);
+    try {
+      await onAcknowledge(meter.id);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'The alert could not be acknowledged');
+    } finally {
+      setAcknowledging(false);
+    }
+  }
 
   return (
     <article className={`meter-card meter-card--${meter.status.toLowerCase().replace(' ', '-')}`}>
@@ -97,11 +163,45 @@ export function MeterCard({ meter }: MeterCardProps) {
       {/* ── Action button ── */}
       {meter.action && (
         <button
+          type="button"
           className={ACTION_CLASS[meter.action] ?? 'meter-btn meter-btn--primary'}
-          disabled={meter.action === 'Waiting for link' || meter.action === 'Migration running'}
+          disabled={!isCommand || !onAction || sending}
+          aria-busy={sending && pending?.action === meter.action}
+          onClick={() => meter.action && void run(meter.action)}
         >
-          {meter.action}
+          {sending && pending?.action === meter.action ? 'Sending…' : meter.action}
         </button>
+      )}
+      {meter.status === 'Fallback' && onAcknowledge && (
+        <button
+          type="button"
+          className="meter-btn meter-btn--ghost"
+          disabled={acknowledging}
+          aria-busy={acknowledging}
+          onClick={() => void acknowledge()}
+        >
+          {acknowledging ? 'Acknowledging…' : 'Acknowledge fallback alert'}
+        </button>
+      )}
+      {meter.canRollBack && onAction && (
+        <button
+          type="button"
+          className={`meter-btn ${confirmRollBack ? 'meter-btn--danger' : 'meter-btn--ghost'}`}
+          disabled={sending}
+          aria-busy={sending && pending?.action === 'Roll back'}
+          onClick={rollBack}
+        >
+          {sending && pending?.action === 'Roll back'
+            ? 'Sending…'
+            : confirmRollBack
+              ? 'Click again to roll back to Classical'
+              : 'Roll back to Classical'}
+        </button>
+      )}
+      {error && (
+        <p className="meter-card__action-error" role="alert">
+          {error}
+        </p>
       )}
 
     </article>

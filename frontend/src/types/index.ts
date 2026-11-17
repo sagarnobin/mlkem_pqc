@@ -25,6 +25,7 @@ export interface MeterData {
   renewalIn: string;                 // e.g. "in 12 min" | "paused"
   bufferHeld: number;                // number of readings
   action: MeterAction | null;
+  canRollBack?: boolean;             // online, settled and above classical
   migrationNote?: string;            // extra line for Migrating status
   offlineNote?: string;              // extra line for Offline status
 }
