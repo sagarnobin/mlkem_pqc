@@ -1,17 +1,35 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api } from '../api/client';
+import { api, DASHBOARD_WS_URL } from '../api/client';
+import { applyLiveMessage, parseLiveMessage } from '../api/liveFeed';
 import { buildFleetView, type FleetSnapshot, type FleetView } from '../features/fleet/mapFleet';
 
-/** The gateway sends one batch per second; polling every 2 s keeps the view current. */
+/** REST polling interval while the live feed is down. Batches arrive once a second. */
 export const DEFAULT_POLL_MS = 2_000;
 
-/** How far back to fetch readings for the sparklines. Generous to absorb small clock skew. */
+/** While the live feed is up, re-read everything over REST this often, to pick up changes
+ *  made outside the feed (an acknowledged alert, a reseeded database). */
+const RESYNC_MS = 30_000;
+
+/** How far back to keep readings for the sparklines. Generous to absorb small clock skew. */
 const READINGS_WINDOW_MS = 60_000;
+
+/** Reconnect delays for the live feed: 1 s, 2 s, 4 s … up to 15 s. */
+const RECONNECT_MIN_MS = 1_000;
+const RECONNECT_MAX_MS = 15_000;
+
+/** The feed is quiet while the gateway is away, so the dashboard pings to prove the socket
+ *  is alive. No message at all, pong included, for SILENCE_MS means it is dead. */
+const PING_MS = 5_000;
+const SILENCE_MS = 12_000;
 
 export type LiveStatus = 'loading' | 'live' | 'stale' | 'error';
 
+/** How data is currently arriving: pushed over the WebSocket, or polled over REST. */
+export type LiveTransport = 'websocket' | 'polling';
+
 export interface LiveFleetState {
   status: LiveStatus;
+  transport: LiveTransport;
   view: FleetView | null;
   lastUpdated: Date | null;
   error: string | null;
@@ -35,65 +53,160 @@ async function fetchSnapshot(signal: AbortSignal): Promise<FleetSnapshot> {
 }
 
 /**
- * Polls the REST API for fleet status, recent readings, the gateway uplink and open fallbacks.
- * Requests never overlap, polling pauses while the tab is hidden, and the last good data stays
- * on screen (marked stale) if a poll fails.
+ * Live fleet status for the dashboard.
  *
- * When the backend gains a dashboard WebSocket (SCRUM-40), this hook is the one place to swap.
+ * Loads a full snapshot over REST, then listens on WS /ws/dashboard and applies each pushed
+ * message to it. If the socket drops, it reconnects with backoff and polls REST every
+ * `pollMs` meanwhile, so the screen keeps moving either way. The last good data stays on
+ * screen, marked stale, if both fail.
  */
 export function useLiveFleet(pollMs: number = DEFAULT_POLL_MS): LiveFleetState {
   const [view, setView] = useState<FleetView | null>(null);
   const [status, setStatus] = useState<LiveStatus>('loading');
+  const [transport, setTransport] = useState<LiveTransport>('polling');
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [error, setError] = useState<string | null>(null);
   const kickRef = useRef<() => void>(() => {});
 
   useEffect(() => {
-    let timer: number | undefined;
-    let controller: AbortController | null = null;
     let disposed = false;
+    let snapshot: FleetSnapshot | null = null;
+    let gatewayConnected: boolean | null = null; // null until the feed has told us
 
-    const schedule = (delay: number) => {
-      window.clearTimeout(timer);
-      if (!disposed) timer = window.setTimeout(tick, delay);
+    let socket: WebSocket | null = null;
+    let socketOpen = false;
+    let reconnectDelay = RECONNECT_MIN_MS;
+    let reconnectTimer: number | undefined;
+    let silenceTimer: number | undefined;
+    let pingTimer: number | undefined;
+
+    let pollTimer: number | undefined;
+    let controller: AbortController | null = null;
+
+    const show = (next: FleetSnapshot) => {
+      snapshot = next;
+      setView(buildFleetView(next));
+      setLastUpdated(new Date());
+      setStatus('live');
+      setError(null);
     };
 
-    async function tick() {
-      if (document.hidden) return; // resumed by the visibilitychange listener
+    // ---- REST: first load, fallback polling, periodic resync ----------------------------
+
+    const schedulePoll = (delay: number) => {
+      window.clearTimeout(pollTimer);
+      if (!disposed) pollTimer = window.setTimeout(poll, delay);
+    };
+
+    async function poll() {
+      if (document.hidden && !socketOpen) return; // resumed by the visibilitychange listener
       controller?.abort();
       controller = new AbortController();
       try {
-        const snapshot = await fetchSnapshot(controller.signal);
+        const fresh = await fetchSnapshot(controller.signal);
         if (disposed) return;
-        setView(buildFleetView(snapshot));
-        setLastUpdated(new Date());
-        setStatus('live');
-        setError(null);
+        // The feed knows better than the sessions table whether the gateway is still there.
+        show(gatewayConnected === false ? { ...fresh, uplink: null } : fresh);
       } catch (caught) {
         if (disposed || (caught instanceof DOMException && caught.name === 'AbortError')) return;
-        setError(caught instanceof Error ? caught.message : 'Unable to load live data');
-        setStatus((previous) => (previous === 'live' || previous === 'stale' ? 'stale' : 'error'));
+        if (!socketOpen) {
+          setError(caught instanceof Error ? caught.message : 'Unable to load live data');
+          setStatus((previous) => (previous === 'live' || previous === 'stale' ? 'stale' : 'error'));
+        }
       }
-      schedule(pollMs);
+      schedulePoll(socketOpen ? RESYNC_MS : pollMs);
+    }
+
+    // ---- WebSocket live feed ------------------------------------------------------------
+
+    const resetSilenceTimer = () => {
+      window.clearTimeout(silenceTimer);
+      silenceTimer = window.setTimeout(() => socket?.close(4000, 'no messages'), SILENCE_MS);
+    };
+
+    function connect() {
+      if (disposed) return;
+      const ws = new WebSocket(DASHBOARD_WS_URL);
+      socket = ws;
+
+      ws.onopen = () => {
+        if (socket !== ws) return;
+        socketOpen = true;
+        reconnectDelay = RECONNECT_MIN_MS;
+        setTransport('websocket');
+        resetSilenceTimer();
+        window.clearInterval(pingTimer);
+        pingTimer = window.setInterval(() => ws.send('{"type":"ping"}'), PING_MS);
+        schedulePoll(0); // fill whatever happened while the feed was down
+      };
+
+      ws.onmessage = (event) => {
+        if (socket !== ws) return;
+        resetSilenceTimer();
+        const message = parseLiveMessage(event.data);
+        if (!message) return;
+        if (message.type === 'welcome' || message.type === 'gateway_status') {
+          gatewayConnected = (message.type === 'welcome' ? message.payload.gateway : message.payload).connected;
+        }
+        if (message.type === 'error') {
+          console.warn('dashboard feed rejected a message:', message.payload);
+          return;
+        }
+        if (!snapshot) return; // the REST snapshot that follows onopen covers it
+        const result = applyLiveMessage(snapshot, message, READINGS_WINDOW_MS);
+        if (result.snapshot !== snapshot) show(result.snapshot);
+        if (result.resync) schedulePoll(0);
+      };
+
+      ws.onclose = () => {
+        if (socket !== ws) return;
+        socket = null;
+        window.clearTimeout(silenceTimer);
+        window.clearInterval(pingTimer);
+        if (disposed) return;
+        if (socketOpen) {
+          socketOpen = false;
+          gatewayConnected = null;
+          schedulePoll(0); // fall back to polling straight away
+        }
+        setTransport('polling');
+        reconnectTimer = window.setTimeout(connect, reconnectDelay);
+        reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_MS);
+      };
+      // onerror is always followed by onclose, which handles it.
     }
 
     const onVisibility = () => {
-      if (!document.hidden) schedule(0);
+      if (!document.hidden) schedulePoll(0);
     };
 
-    kickRef.current = () => schedule(0);
+    kickRef.current = () => {
+      schedulePoll(0);
+      if (!socket) {
+        window.clearTimeout(reconnectTimer);
+        reconnectDelay = RECONNECT_MIN_MS;
+        connect();
+      }
+    };
     document.addEventListener('visibilitychange', onVisibility);
-    schedule(0);
+    schedulePoll(0);
+    connect();
 
     return () => {
       disposed = true;
-      window.clearTimeout(timer);
+      window.clearTimeout(pollTimer);
+      window.clearTimeout(reconnectTimer);
+      window.clearTimeout(silenceTimer);
+      window.clearInterval(pingTimer);
       controller?.abort();
       document.removeEventListener('visibilitychange', onVisibility);
+      const ws = socket;
+      socket = null;
+      ws?.close(1000, 'dashboard closed');
     };
   }, [pollMs]);
 
   const refresh = useCallback(() => kickRef.current(), []);
 
-  return { status, view, lastUpdated, error, refresh };
+  return { status, transport, view, lastUpdated, error, refresh };
 }

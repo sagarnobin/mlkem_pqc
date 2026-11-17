@@ -119,6 +119,7 @@ async def gateway_websocket(websocket: WebSocket) -> None:
     await websocket.accept()
     connection: GatewayConnection | None = None
     legacy_socket: LegacyCommandSocket | None = None
+    announced = False  # whether dashboards were told this gateway is connected
 
     try:
         from pqc_common.models import CryptoMode
@@ -185,6 +186,11 @@ async def gateway_websocket(websocket: WebSocket) -> None:
             await db.commit()
         await connection.send(policy_message(policy))
         log.info("gateway %s connected using %s uplink", gateway_id, message.get("uplink_mode"))
+        dashboard_hub = websocket.app.state.dashboard_hub
+        dashboard_hub.set_gateway_status(
+            True, secure_session.mode.value if secure_session is not None else "plain"
+        )
+        announced = True
 
         while True:
             message = await _receive_message(connection)
@@ -203,6 +209,9 @@ async def gateway_websocket(websocket: WebSocket) -> None:
             async with session_context() as db:
                 await persist_batch(db, batch)
             await connection.send({"type": BATCH_ACK, "batch_id": str(batch.batch_id)})
+            # Only saved batches go to the dashboards, so the live feed never shows data the
+            # REST API cannot return. publish_batch never raises.
+            dashboard_hub.publish_batch(batch)
     except WebSocketDisconnect:
         pass
     except Exception as exc:
@@ -215,6 +224,8 @@ async def gateway_websocket(websocket: WebSocket) -> None:
             websocket.app.state.gateway_connections.unregister(connection)
         if legacy_socket is not None:
             gateway_link.detach(legacy_socket)
+        if announced:
+            websocket.app.state.dashboard_hub.set_gateway_status(False, None)
 
 
 def _choose_uplink_mode(offered: list[str], preferred: str, minimum: str):

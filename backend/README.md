@@ -130,6 +130,8 @@ poetry run uvicorn app.main:app --reload --host 127.0.0.1 --port 5000
 
 Open the interactive API documentation at [http://127.0.0.1:5000/docs](http://127.0.0.1:5000/docs). Stop the server with **Ctrl+C**.
 
+WebSocket endpoints do not appear on that page. The gateway connects to `/ws/gateway` ([docs/gateway-cloud-contract.md](../docs/gateway-cloud-contract.md)), and dashboards listen on `/ws/dashboard` ([docs/dashboard-websocket.md](../docs/dashboard-websocket.md)).
+
 With an empty `DATABASE_URL`, the server and documentation can start, but endpoints that query the database will not work. Configure a reachable database to use those endpoints.
 
 ## 6. Run the tests

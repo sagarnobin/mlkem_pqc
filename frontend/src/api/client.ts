@@ -4,6 +4,9 @@ export const API_BASE_URL: string =
   (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/+$/, '')
   || 'http://localhost:8000';
 
+/** The dashboard live feed, on the same host as the REST API. */
+export const DASHBOARD_WS_URL: string = `${API_BASE_URL.replace(/^http/, 'ws')}/ws/dashboard`;
+
 export class ApiError extends Error {
   readonly status: number;
 
