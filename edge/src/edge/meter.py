@@ -41,6 +41,8 @@ class Meter:
         self.link_up = False
         self.session_id: str | None = None
         self.next_renewal_at: datetime | None = None
+        # Who asked for the next renewal: the hourly timer, or an operator's "renew now".
+        self.renewal_trigger = "scheduled"
         self.last_reading_at: datetime | None = None
         self.readings_generated = 0
         self.readings_sent = 0

@@ -126,8 +126,9 @@ async def gateway_websocket(websocket: WebSocket) -> None:
         from pqc_common.protocol import (
             WebSocketChannel,
             server_handshake,
+            server_rekey,
         )
-        from pqc_common.protocol.messages import BATCH, BATCH_ACK, GATEWAY_HELLO
+        from pqc_common.protocol.messages import BATCH, BATCH_ACK, GATEWAY_HELLO, REKEY_INIT
 
         adapter = StarletteWebSocket(websocket)
         channel = WebSocketChannel(adapter, peer="gateway")
@@ -194,6 +195,13 @@ async def gateway_websocket(websocket: WebSocket) -> None:
 
         while True:
             message = await _receive_message(connection)
+            if message.get("type") == REKEY_INIT and connection.session is not None:
+                # The gateway renews its session keys (hourly, or when an operator asks).
+                # The renewal itself is recorded in the gateway's next batch.
+                async with connection.send_lock:
+                    await server_rekey(connection.channel, connection.session, message)
+                log.info("gateway %s renewed its session keys", gateway_id)
+                continue
             if message.get("type") != BATCH:
                 log.warning("gateway %s sent unexpected message type %r", gateway_id, message.get("type"))
                 continue

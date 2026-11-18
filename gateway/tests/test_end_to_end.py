@@ -354,6 +354,25 @@ def test_key_renewal_happens_on_the_same_session(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
+def test_an_operator_renewal_is_recorded_as_one_and_resets_the_timer(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        from pqc_common.models import RenewalTrigger
+
+        async with harness(tmp_path, meters=1) as (fleet, state, collected):
+            assert await until(lambda: state.devices.get("METER-001") is not None
+                               and state.devices["METER-001"].next_renewal_at is not None)
+            due_before = state.devices["METER-001"].next_renewal_at
+
+            await asyncio.sleep(1.1)  # so the new due time is visibly later
+            assert state.queue_command("METER-001", "renew_keys", {})["ok"]
+            assert await until(lambda: bool(collected.renewals), timeout=15)
+            assert [r.triggered_by for r in collected.renewals] == [RenewalTrigger.operator]
+            # The meter reported its next renewal straight after, an hour from now again.
+            assert await until(lambda: state.devices["METER-001"].next_renewal_at > due_before)
+
+    asyncio.run(scenario())
+
+
 def test_a_policy_floor_refuses_a_classical_meter(tmp_path: Path) -> None:
     async def scenario() -> None:
         async with harness(tmp_path, meters=1, min_required_mode=MODE.hybrid) as (fleet, state, collected):

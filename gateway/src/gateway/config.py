@@ -26,6 +26,7 @@ class GatewayConfig:
     batch_interval: float = 1.0
     uplink_buffer_batches: int = 900  # 15 minutes of batches, then drop the oldest
     reconnect_delay: float = 2.0
+    uplink_renewal_seconds: float = 3600.0  # renew the cloud session's keys hourly. 0 turns it off
     reconnect_delay_max: float = 20.0
 
     # Validation

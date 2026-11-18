@@ -32,6 +32,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--uplink-mode", choices=["classical", "hybrid", "pq_only"], default="pq_only",
                         help="mode for the gateway's own session to FastAPI")
     parser.add_argument("--pki", type=Path, default=Path("pki"))
+    parser.add_argument("--uplink-renewal-seconds", type=float, default=3600.0,
+                        help="renew the cloud session's keys this often (0 turns it off)")
     parser.add_argument("--buffer-batches", type=int, default=900, help="batches held while the cloud is away")
     parser.add_argument("--min-mode", choices=["classical", "hybrid", "pq_only"], default="classical",
                         help="policy: lowest mode a meter may use")
@@ -53,6 +55,7 @@ async def run(args: argparse.Namespace) -> None:
         uplink_target_mode=args.uplink_mode,
         pki_root=args.pki,
         uplink_buffer_batches=args.buffer_batches,
+        uplink_renewal_seconds=args.uplink_renewal_seconds,
     )
     ensure_pki(config.pki_root, [config.gateway_id, config.cloud_name])
     identity = load_identity(config.pki_root, config.gateway_id)

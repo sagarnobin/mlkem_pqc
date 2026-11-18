@@ -244,3 +244,32 @@ def test_a_certificate_from_another_meter_is_refused(pki: Path) -> None:
         assert results[1].reason == Reason.CERTIFICATE_INVALID
 
     asyncio.run(scenario())
+
+
+def test_server_records_sent_during_a_rekey_still_open(pki: Path) -> None:
+    """Another task sending while the server renews must not wedge a record between the
+    CONFIRM and the key switch: the client would try it with the wrong keys."""
+    async def scenario() -> None:
+        from pqc_common.protocol import finish_rekey, start_rekey
+        from pqc_common.protocol.messages import REKEY_CONFIRM
+
+        client, server, client_channel, server_channel = await _pair(pki, CryptoMode.pq_only)
+        client_out, server_out = await asyncio.gather(client, server)
+
+        payload, pending = start_rekey(client_out.session)
+        await client_out.session.send(client_channel, payload)
+        request = await server_out.session.recv(server_channel)
+        await asyncio.gather(
+            server_rekey(server_channel, server_out.session, request),
+            *(server_out.session.send(server_channel, {"type": "heartbeat"}) for _ in range(5)),
+        )
+
+        kinds = []
+        for _ in range(6):
+            message = await client_out.session.recv(client_channel)
+            if message["type"] == REKEY_CONFIRM:
+                finish_rekey(client_out.session, pending, message)
+            kinds.append(message["type"])
+        assert kinds.count(REKEY_CONFIRM) == 1 and kinds.count("heartbeat") == 5
+
+    asyncio.run(scenario())

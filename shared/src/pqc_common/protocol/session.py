@@ -114,6 +114,16 @@ class SecureSession:
         async with self._send_lock:
             await channel.send(self.pack(payload))
 
+    async def send_then_install(self, channel: Channel, payload: dict, keys: SessionKeys) -> None:
+        """Send one last record under the old keys, then switch to new ones.
+
+        Both happen under the send lock, so no other task can slip a record in between
+        that the peer would try to open with the wrong keys or counter.
+        """
+        async with self._send_lock:
+            await channel.send(self.pack(payload))
+            self.install_new_keys(keys)
+
     async def recv(self, channel: Channel) -> dict:
         return self.unpack(await channel.recv())
 
