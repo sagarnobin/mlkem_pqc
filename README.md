@@ -104,12 +104,21 @@ poetry run uvicorn app.main:app --port 8000
 Check that http://127.0.0.1:8000/health
 
 ```bash
+.venv\Scripts\activate.bat
 python -m gateway --listen-port 9443 --cloud-url ws://127.0.0.1:8000/ws/gateway --uplink secure
 ```
 
 ```bash
+.venv\Scripts\activate.bat
 python -m edge --gateway-port 9443 --meters 15
 ```
+
+
+```bash
+cd frontend
+npm run dev
+```
+
 1. Open http://127.0.0.1:8000/devices in the browser. You should see 15 meters with "status":"online"
 2. Open http://127.0.0.1:8000/readings/latest. It should show one fresh reading per meter.
 3. Check Database
